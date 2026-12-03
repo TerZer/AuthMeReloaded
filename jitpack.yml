@@ -1,0 +1,8 @@
+# Publish the public API without compiling Java 25 server/proxy implementation modules.
+# JitPack supplies VERSION (the requested Git tag or commit) and harvests Maven install output.
+jdk:
+  - openjdk17
+before_install:
+  - mvn -B -N org.apache.maven.plugins:maven-wrapper-plugin:3.3.4:wrapper -Dmaven=3.9.16 -Dtype=only-script
+install:
+  - ./mvnw -B -ntp -pl authme-api -am install -Dmaven.test.skip=true -Dmaven.javadoc.skip=true -Dmaven.source.skip=true -Drevision="$VERSION"

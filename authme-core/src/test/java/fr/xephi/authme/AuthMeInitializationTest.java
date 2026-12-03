@@ -38,6 +38,7 @@ import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPluginLoader;
 import org.bukkit.scheduler.BukkitScheduler;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -96,6 +97,16 @@ class AuthMeInitializationTest {
             "AuthMe", "N/A", AuthMe.class.getCanonicalName());
 
         authMe = new AuthMe(pluginLoader, descriptionFile, dataFolder, null);
+    }
+
+    @AfterEach
+    void closeInitializedDataSource() {
+        // The adapter-registration test intentionally aborts real initialization after SQLite
+        // has opened. Release that fixture's file handle before JUnit removes the temporary folder.
+        DataSource database = ReflectionTestUtils.getFieldValue(AuthMe.class, authMe, "database");
+        if (database != null) {
+            database.closeConnection();
+        }
     }
 
     @Test

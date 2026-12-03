@@ -19,7 +19,8 @@ class ApiEventsConsistencyTest {
         AuthMeAsyncPreLoginEvent.class, AuthMeAsyncPreRegisterEvent.class, AuthMeTeleportEvent.class,
         EmailChangedEvent.class,
         FailedLoginEvent.class, FirstSpawnTeleportEvent.class, LoginEvent.class, LogoutEvent.class,
-        PlayerPreAuthEvent.class, PreJoinDialogEvent.class, ProtectInventoryEvent.class, RegisterEvent.class,
+        PlayerPreAuthEvent.class, PreJoinDialogEvent.class, PreJoinVerifiedEvent.class,
+        ProtectInventoryEvent.class, RegisterEvent.class,
         RestoreInventoryEvent.class, RestoreSessionEvent.class, SpawnTeleportEvent.class,
         UnregisterByAdminEvent.class, UnregisterByPlayerEvent.class
     };

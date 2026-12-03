@@ -11,6 +11,7 @@ import fr.xephi.authme.data.auth.PlayerAuth;
 import fr.xephi.authme.initialization.HasCleanup;
 import fr.xephi.authme.settings.Settings;
 import fr.xephi.authme.settings.properties.PluginSettings;
+import fr.xephi.authme.settings.properties.SecuritySettings;
 import org.bukkit.entity.Player;
 
 import javax.inject.Inject;
@@ -96,6 +97,10 @@ public class TotpAuthenticator implements HasCleanup {
 
     public TotpGenerationResult generateTotpKey(Player player) {
         GoogleAuthenticatorKey credentials = authenticator.createCredentials();
+        if (!Boolean.TRUE.equals(settings.getProperty(SecuritySettings.TOTP_ALLOW_EXTERNAL_QR_SERVICE))) {
+            return new TotpGenerationResult(credentials.getKey(), null);
+        }
+        // The external QR service receives the reusable secret when the player opens its URL.
         // The otpauth label is "issuer:account", so the issuer must not contain a colon
         String issuer = settings.getProperty(PluginSettings.SERVER_NAME).replace(':', '-');
         String otpAuthUrl = GoogleAuthenticatorQRGenerator.getOtpAuthTotpURL(issuer, player.getName(), credentials);
@@ -130,6 +135,7 @@ public class TotpAuthenticator implements HasCleanup {
             return totpKey;
         }
 
+        /** Returns null when external QR-code service links are disabled. */
         public String getAuthenticatorQrCodeUrl() {
             return authenticatorQrCodeUrl;
         }

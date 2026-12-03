@@ -4,6 +4,8 @@ import fr.xephi.authme.data.auth.PlayerAuth;
 import fr.xephi.authme.message.MessageKey;
 import fr.xephi.authme.security.totp.GenerateTotpService;
 import fr.xephi.authme.security.totp.TotpAuthenticator.TotpGenerationResult;
+import fr.xephi.authme.settings.Settings;
+import fr.xephi.authme.settings.properties.PluginSettings;
 import org.bukkit.entity.Player;
 
 import javax.inject.Inject;
@@ -17,6 +19,9 @@ public class AddTotpCommand extends AbstractTotpPlayerCommand {
     @Inject
     private GenerateTotpService generateTotpService;
 
+    @Inject
+    private Settings settings;
+
     @Override
     protected void handlePlayer(Player player, PlayerAuth auth, List<String> arguments) {
         if (auth.getTotpKey() != null) {
@@ -24,7 +29,12 @@ public class AddTotpCommand extends AbstractTotpPlayerCommand {
             return;
         }
         TotpGenerationResult totp = generateTotpService.generateTotpKey(player);
-        messages.send(player, MessageKey.TWO_FACTOR_CREATE, totp.getTotpKey(), totp.getAuthenticatorQrCodeUrl());
+        if (totp.getAuthenticatorQrCodeUrl() == null) {
+            String issuer = settings.getProperty(PluginSettings.SERVER_NAME).replace(':', '-');
+            messages.send(player, MessageKey.TWO_FACTOR_CREATE_MANUAL, totp.getTotpKey(), issuer);
+        } else {
+            messages.send(player, MessageKey.TWO_FACTOR_CREATE, totp.getTotpKey(), totp.getAuthenticatorQrCodeUrl());
+        }
         messages.send(player, MessageKey.TWO_FACTOR_CREATE_CONFIRMATION_REQUIRED);
     }
 }

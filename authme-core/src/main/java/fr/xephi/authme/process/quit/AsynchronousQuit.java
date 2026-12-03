@@ -91,7 +91,7 @@ public class AsynchronousQuit implements AsynchronousProcess {
         teleportationService.clearOriginalJoinLocation(name);
         dialogStateService.clearDialogOpen(player);
         proxySessionManager.removeLoginRequest(name);
-        premiumLoginVerifier.removeVerified(name);
+        premiumLoginVerifier.removeVerified(name, player.getAddress());
         boolean wasLoggedIn = playerCache.isAuthenticated(name);
 
         try {

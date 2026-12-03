@@ -10,6 +10,7 @@ import fr.xephi.authme.data.captcha.LoginCaptchaManager;
 import fr.xephi.authme.data.captcha.RegistrationCaptchaManager;
 import fr.xephi.authme.datasource.DataSource;
 import fr.xephi.authme.events.PreJoinDialogEvent;
+import fr.xephi.authme.events.PreJoinVerifiedEvent;
 import fr.xephi.authme.message.MessageKey;
 import fr.xephi.authme.message.Messages;
 import fr.xephi.authme.platform.PaperDialogActionKeys;
@@ -17,11 +18,13 @@ import fr.xephi.authme.platform.PaperDialogHelper;
 import fr.xephi.authme.process.register.RegisterSecondaryArgument;
 import fr.xephi.authme.process.register.RegistrationType;
 import fr.xephi.authme.security.PasswordSecurity;
+import fr.xephi.authme.security.totp.TotpAuthenticator;
 import fr.xephi.authme.service.BukkitService;
 import fr.xephi.authme.service.CommonService;
 import fr.xephi.authme.service.DialogWindowService;
 import fr.xephi.authme.service.FloodgateService;
 import fr.xephi.authme.service.PendingPremiumCache;
+import fr.xephi.authme.service.PendingConnectionRegistry;
 import fr.xephi.authme.service.PreJoinDialogService;
 import fr.xephi.authme.service.PremiumLoginVerifier;
 import fr.xephi.authme.service.SessionService;
@@ -38,11 +41,14 @@ import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 
 import javax.inject.Inject;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -59,6 +65,9 @@ public class PaperDialogFlowListener implements Listener {
     private final ConcurrentMap<Long, CompletableFuture<String>> pendingLoginResponses = new ConcurrentHashMap<>();
     private final ConcurrentMap<Long, CompletableFuture<String>> pendingRegisterResponses = new ConcurrentHashMap<>();
     private final ConcurrentMap<PlayerConfigurationConnection, Long> connectionSessions = new ConcurrentHashMap<>();
+    private final Set<Long> processingResponses = ConcurrentHashMap.newKeySet();
+    private final Set<Long> rejectedSessions = ConcurrentHashMap.newKeySet();
+    private final ConcurrentMap<Long, PreJoinLoginProcessor.FactorChallenge> factorChallenges = new ConcurrentHashMap<>();
 
     @Inject
     private CommonService commonService;
@@ -111,6 +120,12 @@ public class PaperDialogFlowListener implements Listener {
     @Inject
     private BukkitService bukkitService;
 
+    @Inject
+    private TotpAuthenticator totpAuthenticator;
+
+    @Inject
+    private PendingConnectionRegistry pendingConnectionRegistry;
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerConfigure(AsyncPlayerConnectionConfigureEvent event) {
         if (!commonService.getProperty(RegistrationSettings.USE_PREJOIN_DIALOG_UI)) {
@@ -139,6 +154,7 @@ public class PaperDialogFlowListener implements Listener {
 
         long sessionId = preJoinDialogService.openSession(normalizedName);
         connectionSessions.put(connection, sessionId);
+        preJoinDialogService.bindSessionConnection(sessionId, connection.getClientAddress());
 
         PlayerAuth auth = dataSource.getAuth(normalizedName);
         // Bedrock players (Floodgate) are logged in or registered on join, without a password
@@ -147,8 +163,9 @@ public class PaperDialogFlowListener implements Listener {
             return;
         }
         if (auth != null) {
-            if (shouldSkipPreJoinDialogForPremium(auth, playerName, playerId)) {
+            if (verifyPremium(connection, sessionId, auth, playerName, playerId)) {
                 preJoinDialogService.markSkipPostJoinDialog(sessionId);
+                verifyAndAwaitAdmission(connection, sessionId, playerName);
                 return;
             }
             handleBlockingLoginDialog(connection, sessionId, playerName);
@@ -159,6 +176,7 @@ public class PaperDialogFlowListener implements Listener {
             handleBlockingRegisterDialog(connection, sessionId, playerName, PaperDialogHelper.createPreJoinRegisterDialog(
                 dialogWindowService.createPreJoinRegisterDialog(playerName, registrationType, secondArg)));
         }
+        verifyAndAwaitAdmission(connection, sessionId, playerName);
     }
 
     @EventHandler(priority = EventPriority.NORMAL)
@@ -169,7 +187,7 @@ public class PaperDialogFlowListener implements Listener {
 
         String playerName = connection.getProfile().getName();
         Long sessionId = connectionSessions.get(connection);
-        if (playerName == null || sessionId == null) {
+        if (playerName == null || sessionId == null || !preJoinDialogService.isSessionCurrent(sessionId)) {
             return;
         }
 
@@ -179,6 +197,8 @@ public class PaperDialogFlowListener implements Listener {
             String kickMessage = commonService.getProperty(RegistrationSettings.PRE_JOIN_LOGIN_CANCEL_KICKS)
                 ? messages.retrieveSingle(playerName, MessageKey.DIALOG_LOGIN_CANCELED)
                 : null;
+            preJoinDialogService.retireSession(sessionId);
+            factorChallenges.remove(sessionId);
             PaperDialogSessionSupport.completeResponse(pendingLoginResponses, sessionId, kickMessage);
             return;
         }
@@ -198,6 +218,11 @@ public class PaperDialogFlowListener implements Listener {
             return;
         }
 
+        if (PaperDialogActionKeys.PRE_JOIN_TOTP_SUBMIT.equals(identifier)) {
+            loginProcessor().processTotp(sessionId, connection, playerName, event.getDialogResponseView());
+            return;
+        }
+
         if (PaperDialogActionKeys.PRE_JOIN_REGISTER_SUBMIT.equals(identifier)) {
             registerProcessor().storePendingRegistration(connection, sessionId, playerName,
                 event.getDialogResponseView());
@@ -208,6 +233,7 @@ public class PaperDialogFlowListener implements Listener {
             String kickMessage = commonService.getProperty(RegistrationSettings.PRE_JOIN_REGISTER_CANCEL_KICKS)
                 ? messages.retrieveSingle(playerName, MessageKey.DIALOG_REGISTER_CANCELED)
                 : null;
+            preJoinDialogService.retireSession(sessionId);
             PaperDialogSessionSupport.completeResponse(pendingRegisterResponses, sessionId, kickMessage);
         }
     }
@@ -226,20 +252,39 @@ public class PaperDialogFlowListener implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerJoin(PlayerJoinEvent event) {
+        // The core continuation consumes its connection-bound session asynchronously. Drop only
+        // the Paper handle here, so a completed PLAY connection is not retained by this listener.
+        connectionSessions.forEach((connection, sessionId) -> {
+            if (event.getPlayer().getName().equalsIgnoreCase(connection.getProfile().getName())
+                && Objects.equals(event.getPlayer().getAddress(), connection.getClientAddress())) {
+                connectionSessions.remove(connection, sessionId);
+                processingResponses.remove(sessionId);
+                rejectedSessions.remove(sessionId);
+                factorChallenges.remove(sessionId);
+            }
+        });
+    }
+
     private PreJoinLoginProcessor loginProcessor() {
         return new PreJoinLoginProcessor(messages, loginCaptchaManager, tempbanManager, dataSource,
             passwordSecurity, bukkitService, preJoinDialogService, dialogWindowService, commonService,
-            pendingLoginResponses);
+            pendingLoginResponses, processingResponses, factorChallenges, totpAuthenticator);
     }
 
     private PreJoinRegisterProcessor registerProcessor() {
         return new PreJoinRegisterProcessor(commonService, messages, dataSource, validationService,
-            registrationCaptchaManager, preJoinDialogService, dialogWindowService, pendingRegisterResponses);
+            registrationCaptchaManager, preJoinDialogService, dialogWindowService, pendingRegisterResponses,
+            bukkitService, processingResponses);
     }
 
     private void retireSession(PlayerConfigurationConnection connection) {
         Long sessionId = connectionSessions.remove(connection);
         if (sessionId != null) {
+            processingResponses.remove(sessionId);
+            rejectedSessions.remove(sessionId);
+            factorChallenges.remove(sessionId);
             PaperDialogSessionSupport.releaseResponse(pendingLoginResponses.remove(sessionId));
             PaperDialogSessionSupport.releaseResponse(pendingRegisterResponses.remove(sessionId));
             preJoinDialogService.retireSession(sessionId);
@@ -284,6 +329,7 @@ public class PaperDialogFlowListener implements Listener {
         preJoinDialogService.unregisterPreJoinFuture(sessionId);
 
         if (kickMessage != null) {
+            rejectedSessions.add(sessionId);
             connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(kickMessage));
         }
     }
@@ -310,27 +356,75 @@ public class PaperDialogFlowListener implements Listener {
         pendingRegisterResponses.remove(sessionId);
 
         if (kickMessage != null) {
+            rejectedSessions.add(sessionId);
             connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(kickMessage));
         }
     }
 
-    private boolean shouldSkipPreJoinDialogForPremium(PlayerAuth auth, String playerName, UUID playerId) {
-        if (!commonService.getProperty(PremiumSettings.ENABLE_PREMIUM) || !auth.isPremium()) {
-            return false;
+    private boolean verifyPremium(PlayerConfigurationConnection connection, long sessionId, PlayerAuth auth,
+                                  String playerName, UUID playerId) {
+        if (!commonService.getProperty(PremiumSettings.ENABLE_PREMIUM)) return false;
+        UUID verified = premiumLoginVerifier.getVerifiedUuid(playerName, connection.getClientAddress());
+        boolean cachedHandshake = verified != null;
+        if (verified == null && playerId != null && playerId.version() == 4) verified = playerId;
+        if (verified == null) return false;
+        UUID candidate = auth.isPremium() ? auth.getPremiumUuid() : pendingPremiumCache.getPendingUuid(playerName);
+        if (!verified.equals(candidate) || !current(connection, sessionId)) return false;
+        if (cachedHandshake && !verified.equals(premiumLoginVerifier.consumeVerifiedUuid(
+            playerName, connection.getClientAddress()))) return false;
+        // Bind the already checked handshake to this session before a long admission task can
+        // outlive the verifier's short cache TTL. Never refresh a name-keyed verification.
+        return preJoinDialogService.verifyPremium(sessionId, auth, verified, !auth.isPremium());
+    }
+
+    private boolean current(PlayerConfigurationConnection connection, long sessionId) {
+        return connection.isConnected() && Objects.equals(connectionSessions.get(connection), sessionId)
+            && preJoinDialogService.isSessionCurrent(sessionId) && !rejectedSessions.contains(sessionId);
+    }
+
+    private void verifyAndAwaitAdmission(PlayerConfigurationConnection connection, long sessionId, String name) {
+        PreJoinDialogService.Verification proof = preJoinDialogService.verification(sessionId);
+        if (proof == null) return; // A cancelled, recovery or legacy fallback flow has no verification event.
+        String normalized = name.toLowerCase(Locale.ROOT);
+        String failed = messages.retrieveSingle(name, MessageKey.ERROR);
+        String timeout = messages.retrieveSingle(name, MessageKey.LOGIN_TIMEOUT_ERROR);
+        try {
+            if (!current(connection, sessionId) || !proof.matchesAccount(dataSource.getAuth(normalized))) {
+                connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(failed));
+                return;
+            }
+            var address = connection.getClientAddress();
+            if (!validationService.fulfillsNameRestrictions(name, address == null ? null : address.getAddress())) {
+                connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(
+                    messages.retrieveSingle(name, MessageKey.NOT_OWNER_ERROR)));
+                return;
+            }
+            long seconds = Math.max(1, Math.min(1800, commonService.getProperty(RegistrationSettings.PRE_JOIN_ADMISSION_TIMEOUT)));
+            long claimTtl = TimeUnit.SECONDS.toMillis(seconds + 60);
+            if (!pendingConnectionRegistry.renewClaim(name, connection, claimTtl)) {
+                connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(failed));
+                return;
+            }
+            PreJoinVerifiedEvent verified = new PreJoinVerifiedEvent(name, connection.getProfile().getId(),
+                address == null ? null : address.getAddress(), sessionId, proof.method(), connection);
+            bukkitService.callEvent(verified);
+            String rejection = PreJoinAdmissionTasks.await(verified, Duration.ofSeconds(seconds),
+                () -> current(connection, sessionId) && pendingConnectionRegistry.holdsClaim(name, connection), failed, timeout);
+            // Account reads stay on this asynchronous configure thread, outside the per-tick task wait.
+            if (rejection == null && (!current(connection, sessionId)
+                || !proof.matchesAccount(dataSource.getAuth(normalized)))) rejection = failed;
+            if (rejection == null && proof.pendingEnrollment()) {
+                UUID candidate = pendingPremiumCache.getPendingUuid(name);
+                if (candidate != null && !candidate.equals(proof.premiumUuid())) rejection = failed;
+            }
+            if (rejection == null && !pendingConnectionRegistry.renewClaim(name, connection, claimTtl)) rejection = failed;
+            if (rejection != null) {
+                connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(rejection));
+            } else {
+                verified.approveAdmission();
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(failed));
         }
-        if (playerId != null && playerId.version() == 4) {
-            // UUID v4: Mojang UUID already in the profile (online-mode or proxy forwarded it).
-            return playerId.equals(auth.getPremiumUuid());
-        }
-        // UUID v3 (offline): check if PacketEvents has already completed verification.
-        UUID verifiedUuid = premiumLoginVerifier.getVerifiedUuid(playerName);
-        if (verifiedUuid != null) {
-            return verifiedUuid.equals(auth.getPremiumUuid());
-        }
-        // UUID is still offline at the configure phase but the player is enrolled as premium.
-        // Proxy UUID forwarding may not have been applied yet — skip the blocking pre-join dialog
-        // and let AsynchronousJoin.canBypassWithPremium() do the definitive check once the player
-        // has fully joined and player.getUniqueId() reflects the proxy-forwarded Mojang UUID.
-        return true;
     }
 }

@@ -9,6 +9,7 @@ import fr.xephi.authme.platform.PaperDialogHelper;
 import fr.xephi.authme.process.register.RegisterSecondaryArgument;
 import fr.xephi.authme.process.register.RegistrationType;
 import fr.xephi.authme.service.CommonService;
+import fr.xephi.authme.service.BukkitService;
 import fr.xephi.authme.service.DialogWindowService;
 import fr.xephi.authme.service.PreJoinDialogService;
 import fr.xephi.authme.service.ValidationService;
@@ -20,6 +21,7 @@ import io.papermc.paper.dialog.DialogResponseView;
 
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
 
@@ -36,12 +38,15 @@ final class PreJoinRegisterProcessor {
     private final PreJoinDialogService preJoinDialogService;
     private final DialogWindowService dialogWindowService;
     private final ConcurrentMap<Long, CompletableFuture<String>> pendingResponses;
+    private final BukkitService bukkitService;
+    private final Set<Long> processing;
 
     PreJoinRegisterProcessor(CommonService commonService, Messages messages, DataSource dataSource,
                              ValidationService validationService,
                              RegistrationCaptchaManager registrationCaptchaManager,
                              PreJoinDialogService preJoinDialogService, DialogWindowService dialogWindowService,
-                             ConcurrentMap<Long, CompletableFuture<String>> pendingResponses) {
+                             ConcurrentMap<Long, CompletableFuture<String>> pendingResponses,
+                             BukkitService bukkitService, Set<Long> processing) {
         this.commonService = commonService;
         this.messages = messages;
         this.dataSource = dataSource;
@@ -50,12 +55,52 @@ final class PreJoinRegisterProcessor {
         this.preJoinDialogService = preJoinDialogService;
         this.dialogWindowService = dialogWindowService;
         this.pendingResponses = pendingResponses;
+        this.bukkitService = bukkitService;
+        this.processing = processing;
     }
 
     void storePendingRegistration(PlayerConfigurationConnection connection, long sessionId, String playerName,
                                   DialogResponseView dialogResponseView) {
+        if (!active(connection, sessionId) || !processing.add(sessionId)) return;
+        bukkitService.runTaskAsynchronously(() -> {
+            try {
+                if (active(connection, sessionId)) processRegistration(connection, sessionId, playerName, dialogResponseView);
+            } catch (RuntimeException | LinkageError failure) {
+                PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId,
+                    messages.retrieveSingle(playerName, MessageKey.ERROR));
+            } finally {
+                processing.remove(sessionId);
+            }
+        });
+    }
+
+    private boolean active(PlayerConfigurationConnection connection, long sessionId) {
+        CompletableFuture<String> response = pendingResponses.get(sessionId);
+        return connection.isConnected() && response != null && !response.isDone()
+            && preJoinDialogService.isSessionCurrent(sessionId);
+    }
+
+    private void processRegistration(PlayerConfigurationConnection connection, long sessionId, String playerName,
+                                     DialogResponseView dialogResponseView) {
         if (dialogResponseView == null) {
             PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId, null);
+            return;
+        }
+        if (!commonService.getProperty(RegistrationSettings.IS_ENABLED)) {
+            PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId,
+                messages.retrieveSingle(playerName, MessageKey.REGISTRATION_DISABLED));
+            return;
+        }
+        if (dataSource.isAuthAvailable(playerName)) {
+            PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId,
+                messages.retrieveSingle(playerName, MessageKey.NAME_ALREADY_REGISTERED));
+            return;
+        }
+        InetSocketAddress clientAddress = connection.getClientAddress();
+        if (!validationService.fulfillsNameRestrictions(playerName,
+            clientAddress == null ? null : clientAddress.getAddress())) {
+            PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId,
+                messages.retrieveSingle(playerName, MessageKey.NOT_OWNER_ERROR));
             return;
         }
 
@@ -82,7 +127,7 @@ final class PreJoinRegisterProcessor {
     private boolean exceedsRegistrationLimit(PlayerConfigurationConnection connection, String playerName,
                                              long sessionId) {
         InetSocketAddress clientAddress = connection.getClientAddress();
-        if (clientAddress == null) {
+        if (clientAddress == null || clientAddress.getAddress() == null) {
             return false;
         }
         String ip = clientAddress.getAddress().getHostAddress();
@@ -112,7 +157,10 @@ final class PreJoinRegisterProcessor {
             showError(connection, playerName, MessageKey.PASSWORD_MATCH_ERROR);
             return;
         }
+        if (!active(connection, sessionId)) return;
         preJoinDialogService.storePendingEmailRegistration(sessionId, email);
+        // Email registration creates a random password and may require ownership verification
+        // after joining. Staged email syntax alone is never a completed verification event.
         PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId, null);
     }
 
@@ -144,7 +192,13 @@ final class PreJoinRegisterProcessor {
                 return;
             }
         }
+        if (!active(connection, sessionId)) return;
         preJoinDialogService.storePendingPasswordRegistration(sessionId, password, email);
+        if (!preJoinDialogService.verifyRegistration(sessionId)) {
+            PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId,
+                messages.retrieveSingle(playerName, MessageKey.ERROR));
+            return;
+        }
         PaperDialogSessionSupport.completeResponse(pendingResponses, sessionId, null);
     }
 

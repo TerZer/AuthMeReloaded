@@ -7,6 +7,7 @@ import javax.crypto.Cipher;
 import javax.inject.Inject;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -17,9 +18,11 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * Performs cryptographic premium session verification.
@@ -43,17 +46,23 @@ public class PremiumLoginVerifier {
     private final SecureRandom secureRandom;
     private final MojangApiService mojangApiService;
     private final BukkitService bukkitService;
+    private final LongSupplier clock;
 
     /** Keyed by connection address (ip:port). */
     private final ConcurrentHashMap<String, PendingVerification> pending = new ConcurrentHashMap<>();
     private volatile long lastSweepMillis;
-    /** Keyed by lowercase username; entries expire after {@link #VERIFIED_TTL_MS}. */
-    private final ExpiringPendingCache<UUID> verified = new ExpiringPendingCache<>(VERIFIED_TTL_MS);
+    /** A username is not proof: grants belong to one exact client socket including its ephemeral port. */
+    private final ConcurrentHashMap<VerificationKey, VerifiedSession> verified = new ConcurrentHashMap<>();
 
     @Inject
     PremiumLoginVerifier(MojangApiService mojangApiService, BukkitService bukkitService) {
+        this(mojangApiService, bukkitService, System::currentTimeMillis);
+    }
+
+    PremiumLoginVerifier(MojangApiService mojangApiService, BukkitService bukkitService, LongSupplier clock) {
         this.mojangApiService = mojangApiService;
         this.bukkitService = bukkitService;
+        this.clock = Objects.requireNonNull(clock, "clock");
         this.secureRandom = new SecureRandom();
         try {
             KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
@@ -77,21 +86,22 @@ public class PremiumLoginVerifier {
      */
     public byte[] startVerification(String connectionKey, String username, UUID playerUUID) {
         evictStalePendingEntries();
-        verified.remove(username);
+        verified.remove(new VerificationKey(username, connectionKey));
         byte[] verifyToken = new byte[4];
         secureRandom.nextBytes(verifyToken);
-        pending.put(connectionKey, new PendingVerification(username, playerUUID, verifyToken, System.currentTimeMillis()));
+        pending.put(connectionKey, new PendingVerification(username, playerUUID, verifyToken, clock.getAsLong()));
         return verifyToken;
     }
 
     private void evictStalePendingEntries() {
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
         // At most one full scan per interval: a handshake flood must not cost O(n) per connection.
         if (now - lastSweepMillis < SWEEP_INTERVAL_MS) {
             return;
         }
         lastSweepMillis = now;
         pending.entrySet().removeIf(e -> now - e.getValue().startedAt() > PENDING_TTL_MS);
+        verified.entrySet().removeIf(e -> now > e.getValue().expiresAt);
     }
 
     /** Returns true if an in-flight verification exists for this connection. */
@@ -143,7 +153,7 @@ public class PremiumLoginVerifier {
     public CompletableFuture<Optional<UUID>> completeVerification(
             String connectionKey, byte[] sharedSecret, byte[] encVerifyToken) {
         PendingVerification pend = pending.remove(connectionKey);
-        if (pend == null || System.currentTimeMillis() - pend.startedAt() > PENDING_TTL_MS) {
+        if (pend == null || clock.getAsLong() - pend.startedAt() > PENDING_TTL_MS) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
         CompletableFuture<Optional<UUID>> future = new CompletableFuture<>();
@@ -169,28 +179,42 @@ public class PremiumLoginVerifier {
     }
 
     /**
-     * Stores a successfully verified Mojang UUID for the given username.
-     * Retrieved later by {@link #getVerifiedUuid} during the join flow.
+     * Stores a successfully verified Mojang UUID for exactly the connection that completed the handshake.
+     * The address is the real client IP and ephemeral port, matching Bukkit Player#getAddress and Paper
+     * PlayerConfigurationConnection#getClientAddress in direct-connection verification mode.
      */
-    public void storeVerified(String username, UUID mojangUuid) {
-        // Entries of players who never rejoin would otherwise stay forever; the cache only holds ~60 s of joins.
-        verified.evictExpired();
-        verified.put(username, mojangUuid);
+    public void storeVerified(String username, InetSocketAddress address, UUID mojangUuid) {
+        VerificationKey key = key(username, address);
+        if (key == null) {
+            throw new IllegalArgumentException("Premium verification requires a resolved client socket address");
+        }
+        evictStalePendingEntries();
+        verified.put(key, new VerifiedSession(Objects.requireNonNull(mojangUuid, "mojangUuid"),
+            clock.getAsLong() + VERIFIED_TTL_MS));
     }
 
     /**
      * Returns the Mojang-confirmed UUID for the given username if a valid (non-expired) verified
      * session exists, or {@code null} otherwise.
      */
-    public UUID getVerifiedUuid(String username) {
-        return verified.get(username);
+    public UUID getVerifiedUuid(String username, InetSocketAddress address) {
+        VerificationKey key = key(username, address);
+        VerifiedSession session = key == null ? null : verified.get(key);
+        if (session == null) return null;
+        if (clock.getAsLong() > session.expiresAt) {
+            verified.remove(key, session);
+            return null;
+        }
+        return session.uuid;
     }
 
     /**
      * Same as {@link #getVerifiedUuid}, but also removes the verification.
      */
-    public UUID consumeVerifiedUuid(String username) {
-        return verified.remove(username);
+    public UUID consumeVerifiedUuid(String username, InetSocketAddress address) {
+        VerificationKey key = key(username, address);
+        VerifiedSession session = key == null ? null : verified.remove(key);
+        return session == null || clock.getAsLong() > session.expiresAt ? null : session.uuid;
     }
 
     /**
@@ -199,7 +223,40 @@ public class PremiumLoginVerifier {
      * @param username the username whose verification should be discarded
      */
     public void removeVerified(String username) {
-        verified.remove(username);
+        String normalized = username.toLowerCase(Locale.ROOT);
+        verified.keySet().removeIf(key -> key.name.equals(normalized));
+    }
+
+    /** Ordinary disconnect/logout cleanup must not erase a different same-name connection's proof. */
+    public void removeVerified(String username, InetSocketAddress address) {
+        VerificationKey key = key(username, address);
+        if (key != null) verified.remove(key);
+    }
+
+    private static VerificationKey key(String username, InetSocketAddress address) {
+        if (username == null || address == null || address.getAddress() == null || address.getPort() <= 0) return null;
+        return new VerificationKey(username, address.getAddress().getHostAddress() + ":" + address.getPort());
+    }
+
+    private static final class VerificationKey {
+        private final String name;
+        private final String socket;
+        VerificationKey(String name, String socket) {
+            this.name = Objects.requireNonNull(name, "name").toLowerCase(Locale.ROOT);
+            this.socket = Objects.requireNonNull(socket, "socket");
+        }
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof VerificationKey)) return false;
+            VerificationKey that = (VerificationKey) other;
+            return name.equals(that.name) && socket.equals(that.socket);
+        }
+        @Override public int hashCode() { return Objects.hash(name, socket); }
+    }
+
+    private static final class VerifiedSession {
+        private final UUID uuid;
+        private final long expiresAt;
+        VerifiedSession(UUID uuid, long expiresAt) { this.uuid = uuid; this.expiresAt = expiresAt; }
     }
 
     private String computeServerHash(byte[] sharedSecret) throws NoSuchAlgorithmException {

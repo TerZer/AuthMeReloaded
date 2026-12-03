@@ -168,6 +168,13 @@ public final class RegistrationSettings implements SettingsHolder {
         newProperty("settings.registration.dialog.preJoin.enable", true);
 
     @Comment({
+        "Maximum seconds for PreJoinVerifiedEvent tasks after credential verification.",
+        "A timeout disconnects the connection; it never grants admission.",
+        "Values are constrained to 1 through 1800 seconds by the Paper/Folia adapter."})
+    public static final Property<Integer> PRE_JOIN_ADMISSION_TIMEOUT =
+        newProperty("settings.registration.dialog.preJoin.admissionTimeoutSeconds", 300);
+
+    @Comment({
         "Show a cancel button in Paper/Folia pre-join dialogs.",
         "If disabled, players must submit the dialog or disconnect instead."})
     public static final Property<Boolean> PRE_JOIN_DIALOG_SHOW_CANCEL_BUTTON =

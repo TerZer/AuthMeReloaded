@@ -28,6 +28,7 @@ import fr.xephi.authme.service.CommonService;
 import fr.xephi.authme.service.DialogStateService;
 import fr.xephi.authme.service.DialogWindowService;
 import fr.xephi.authme.service.SessionService;
+import fr.xephi.authme.service.PreJoinDialogService.Verification;
 import fr.xephi.authme.service.bungeecord.BungeeSender;
 import fr.xephi.authme.settings.properties.DatabaseSettings;
 import fr.xephi.authme.settings.properties.EmailSettings;
@@ -119,8 +120,24 @@ public class AsynchronousLogin implements AsynchronousProcess {
         login(player, null, true);
     }
 
+    /**
+     * Completes credentials already verified on this connection before world entry. Native account,
+     * legacy pre-login event and per-IP policies are still checked. A matching completed TOTP factor
+     * is not requested or replayed a second time, and no plaintext password needs to survive admission.
+     */
+    public void loginFromPreJoin(Player player, Verification verification) {
+        if (verification == null || (!verification.isPasswordVerification() && !verification.isPremiumVerification())) {
+            return;
+        }
+        login(player, null, verification.isPremiumVerification() && bungeeSender.isEnabled(), verification);
+    }
+
     /** Shared login implementation; a null password forces the login without password or TOTP checks. */
     private void login(Player player, String password, boolean quiet) {
+        login(player, password, quiet, null);
+    }
+
+    private void login(Player player, String password, boolean quiet, Verification verification) {
         String name = player.getName();
         String lowerCaseName = name.toLowerCase(Locale.ROOT);
         // Ignore a duplicate request while the same player's login is still being processed
@@ -135,8 +152,15 @@ public class AsynchronousLogin implements AsynchronousProcess {
             // Resolve the IP once for the whole login call and pass it to every check that needs it
             String ip = PlayerUtils.getPlayerIp(player);
             // The per-IP limit is checked last so it cannot be probed without knowing the password
-            if (!firePreLoginEvent(player)
-                || (password != null && !checkPlayerInfo(player, name, lowerCaseName, ip, auth, password))
+            if (!firePreLoginEvent(player)) {
+                return;
+            }
+            if (verification != null && !verification.matchesAccount(auth)) {
+                ProcessSharedActions.kickPlayer(bukkitService, player,
+                    service.retrieveSingleMessage(player, MessageKey.LOGIN_TIMEOUT_ERROR));
+                return;
+            }
+            if ((password != null && !checkPlayerInfo(player, name, lowerCaseName, ip, auth, password))
                 || isOverIpLimit(player, ip, quiet)) {
                 return;
             }

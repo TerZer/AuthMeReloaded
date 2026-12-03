@@ -111,13 +111,13 @@ class PremiumAutoRegisterServiceTest {
     @Test
     void shouldRegisterPlayerVerifiedByPacketEvents() {
         UUID premiumUuid = UUID.randomUUID();
-        given(premiumLoginVerifier.getVerifiedUuid("Bobby")).willReturn(premiumUuid);
-        given(premiumLoginVerifier.consumeVerifiedUuid("Bobby")).willReturn(premiumUuid);
+        given(premiumLoginVerifier.getVerifiedUuid("Bobby", player.getAddress())).willReturn(premiumUuid);
+        given(premiumLoginVerifier.consumeVerifiedUuid("Bobby", player.getAddress())).willReturn(premiumUuid);
 
         assertTrue(service.tryAutoRegister(player));
 
         assertEquals(premiumUuid, captureSavedAuth().getPremiumUuid());
-        verify(premiumLoginVerifier).consumeVerifiedUuid("Bobby");
+        verify(premiumLoginVerifier).consumeVerifiedUuid("Bobby", player.getAddress());
     }
 
     @Test
@@ -135,7 +135,7 @@ class PremiumAutoRegisterServiceTest {
 
     @Test
     void shouldNotRegisterUnverifiedPlayer() {
-        given(premiumLoginVerifier.getVerifiedUuid("Bobby")).willReturn(null);
+        given(premiumLoginVerifier.getVerifiedUuid("Bobby", player.getAddress())).willReturn(null);
 
         assertFalse(service.tryAutoRegister(player));
 

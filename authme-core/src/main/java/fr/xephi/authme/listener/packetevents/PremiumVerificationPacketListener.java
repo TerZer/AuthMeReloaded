@@ -18,6 +18,7 @@ import fr.xephi.authme.service.BukkitService;
 import fr.xephi.authme.service.PendingPremiumCache;
 import fr.xephi.authme.service.PremiumLoginVerifier;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.Channel;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -26,6 +27,7 @@ import java.net.InetSocketAddress;
 import java.security.GeneralSecurityException;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -76,6 +78,9 @@ public class PremiumVerificationPacketListener extends PacketListenerAbstract {
         User user = event.getUser();
         ClientVersion clientVersion = user.getClientVersion();
         String connectionKey = connectionKey(user);
+        // A reused socket/new login attempt must never inherit an earlier grant, even when
+        // this account currently takes the ordinary non-premium login path.
+        loginVerifier.removeVerified(username, user.getAddress());
         // MC >= 1.20.2 includes the player UUID in LOGIN_START; must be forwarded when re-injecting
         UUID playerUUID = wrapper.getPlayerUUID().orElse(null);
 
@@ -83,6 +88,7 @@ public class PremiumVerificationPacketListener extends PacketListenerAbstract {
 
         // DB lookup must happen off the Netty event loop to avoid blocking
         bukkitService.runTaskAsynchronously(() -> {
+            if (!isChannelActive(user)) return;
             String lowerName = username.toLowerCase(Locale.ROOT);
             PlayerAuth auth;
             try {
@@ -122,10 +128,10 @@ public class PremiumVerificationPacketListener extends PacketListenerAbstract {
         byte[] encVerifyToken = wrapper.getEncryptedVerifyToken().orElse(null);
         byte[] sharedSecret = null;
         if (encVerifyToken == null) {
-            // Client sent a signed nonce (1.19.1+) instead of our plain verify token;
-            // fall through to password auth without verifying.
+            // A premium handshake was attempted. Never resume this connection after a failure:
+            // another same-name connection may have populated the shared verification cache.
             logger.warning("Player '" + username + "' returned a signed nonce during premium "
-                + "verification (expected plain verify token). Resuming without premium bypass.");
+                + "verification (expected plain verify token). Closing the connection.");
         } else {
             // RSA-decrypt the shared secret synchronously on the event loop so that Netty
             // encryption is installed before the client's next (already AES-encrypted) packet.
@@ -137,23 +143,24 @@ public class PremiumVerificationPacketListener extends PacketListenerAbstract {
         }
         if (sharedSecret == null) {
             loginVerifier.cleanupPending(connectionKey);
-            resumeLogin(user, username, clientVersion, playerUUID);
+            user.closeConnection();
             return;
         }
 
         // Step 2: Install AES cipher handlers in the Netty pipeline synchronously.
-        enableChannelEncryption(user.getChannel(), sharedSecret);
+        if (!enableChannelEncryption(user.getChannel(), sharedSecret)) {
+            loginVerifier.cleanupPending(connectionKey);
+            user.closeConnection();
+            return;
+        }
 
         // Step 3: Async — verify the token and call Mojang's hasJoined endpoint.
         loginVerifier.completeVerification(connectionKey, sharedSecret, encVerifyToken)
-            .thenAccept(maybeUuid -> {
-                maybeUuid.ifPresent(uuid -> loginVerifier.storeVerified(username, uuid));
-                resumeLogin(user, username, clientVersion, playerUUID);
-            })
+            .thenAccept(maybeUuid -> finishVerification(user, username, clientVersion, playerUUID, maybeUuid))
             .exceptionally(ex -> {
                 logger.warning("Unexpected error during premium verification for '"
                     + username + "': " + ex.getMessage());
-                resumeLogin(user, username, clientVersion, playerUUID);
+                user.closeConnection();
                 return null;
             });
     }
@@ -163,7 +170,7 @@ public class PremiumVerificationPacketListener extends PacketListenerAbstract {
      * thread. Positions follow vanilla {@code Connection.setupEncryption()}: {@code decrypt}
      * before {@code splitter} and {@code encrypt} before {@code prepender}.
      */
-    private void enableChannelEncryption(Object channel, byte[] sharedSecret) {
+    private boolean enableChannelEncryption(Object channel, byte[] sharedSecret) {
         try {
             Cipher decryptCipher = createCipher(Cipher.DECRYPT_MODE, sharedSecret);
             Cipher encryptCipher = createCipher(Cipher.ENCRYPT_MODE, sharedSecret);
@@ -171,9 +178,27 @@ public class PremiumVerificationPacketListener extends PacketListenerAbstract {
             ChannelPipeline pipeline = (ChannelPipeline) ChannelHelper.getPipeline(channel);
             pipeline.addBefore("splitter", "decrypt", new AesCfb8Decoder(decryptCipher));
             pipeline.addBefore("prepender", "encrypt", new AesCfb8Encoder(encryptCipher));
-        } catch (GeneralSecurityException e) {
+            return true;
+        } catch (GeneralSecurityException | RuntimeException e) {
             logger.warning("Failed to install AES cipher handlers: " + e.getMessage());
+            return false;
         }
+    }
+
+    /** A failed handshake must never borrow a different connection's username-cached proof. */
+    void finishVerification(User user, String username, ClientVersion version, UUID profileId,
+                            Optional<UUID> verified) {
+        if (!verified.isPresent() || !isChannelActive(user)) {
+            user.closeConnection();
+            return;
+        }
+        loginVerifier.storeVerified(username, user.getAddress(), verified.get());
+        resumeLogin(user, username, version, profileId);
+    }
+
+    private static boolean isChannelActive(User user) {
+        Object channel = user.getChannel();
+        return channel instanceof Channel && ((Channel) channel).isActive();
     }
 
     private static Cipher createCipher(int mode, byte[] secret) throws GeneralSecurityException {

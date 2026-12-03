@@ -69,6 +69,7 @@ import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.lenient;
@@ -475,8 +476,11 @@ public class PaperDialogFlowListenerTest {
         given(proxySessionManager.shouldResumeSession("bobby")).willReturn(false);
         given(sessionService.hasValidSession("bobby", null)).willReturn(false);
         given(dataSource.getAuth("bobby")).willReturn(auth);
-        given(premiumLoginVerifier.getVerifiedUuid("Bobby")).willReturn(premiumUuid);
+        given(premiumLoginVerifier.getVerifiedUuid(eq("Bobby"), any())).willReturn(premiumUuid);
+        given(premiumLoginVerifier.consumeVerifiedUuid(eq("Bobby"), any())).willReturn(premiumUuid);
         given(preJoinDialogService.openSession("bobby")).willReturn(SESSION_ID);
+        given(preJoinDialogService.isSessionCurrent(SESSION_ID)).willReturn(true);
+        given(preJoinDialogService.verifyPremium(SESSION_ID, auth, premiumUuid, false)).willReturn(true);
 
         PlayerProfile profile = mock(PlayerProfile.class, withSettings().mockMaker(MockMakers.INLINE));
         given(profile.getId()).willReturn(playerId);
@@ -486,6 +490,9 @@ public class PaperDialogFlowListenerTest {
         PlayerConfigurationConnection connection = mock(PlayerConfigurationConnection.class, withSettings().mockMaker(MockMakers.INLINE));
         given(connection.getProfile()).willReturn(profile);
         given(connection.getAudience()).willReturn(audience);
+
+        // Premium proof is bound to this live configuration connection, not merely a cached name.
+        given(connection.isConnected()).willReturn(true);
 
         AsyncPlayerConnectionConfigureEvent event = mock(AsyncPlayerConnectionConfigureEvent.class, withSettings().mockMaker(MockMakers.INLINE));
         given(event.getConnection()).willReturn(connection);
@@ -592,7 +599,7 @@ public class PaperDialogFlowListenerTest {
 
         given(commonService.getProperty(PremiumSettings.ENABLE_PREMIUM)).willReturn(true);
         given(dataSource.getAuth("bobby")).willReturn(auth);
-        given(premiumLoginVerifier.getVerifiedUuid("Bobby")).willReturn(null);  // not yet verified
+        given(premiumLoginVerifier.getVerifiedUuid(eq("Bobby"), any())).willReturn(null);  // not yet verified
 
         // UUID v4 that doesn't match stored premium UUID → must return false (impostor or wrong account)
         assertThat(invokeShouldSkipPreJoinDialogForPremium(listener, auth, "Bobby", playerId), is(false));
@@ -600,10 +607,8 @@ public class PaperDialogFlowListenerTest {
     }
 
     @Test
-    public void shouldSkipPreJoinDialogForPremiumPlayerWithOfflineUuidInProxyMode() throws Exception {
-        // When the PlayerProfile at the configuration phase still has an offline UUID (v3) because
-        // proxy forwarding hasn't been applied yet, the pre-join dialog must be skipped and the
-        // final UUID check deferred to AsynchronousJoin.
+    public void shouldRequireVerificationForPremiumPlayerWithOfflineUuidInProxyMode() throws Exception {
+        // An offline UUID without a completed cryptographic handshake never establishes premium ownership.
         PaperDialogFlowListener listener = new PaperDialogFlowListener();
         CommonService commonService = mock(CommonService.class, withSettings().mockMaker(MockMakers.INLINE));
         PremiumLoginVerifier premiumLoginVerifier = mock(PremiumLoginVerifier.class, withSettings().mockMaker(MockMakers.INLINE));
@@ -620,9 +625,9 @@ public class PaperDialogFlowListenerTest {
             .build();
 
         given(commonService.getProperty(PremiumSettings.ENABLE_PREMIUM)).willReturn(true);
-        given(premiumLoginVerifier.getVerifiedUuid("Bobby")).willReturn(null); // PacketEvents not active
+        given(premiumLoginVerifier.getVerifiedUuid(eq("Bobby"), any())).willReturn(null); // PacketEvents not active
 
-        assertThat(invokeShouldSkipPreJoinDialogForPremium(listener, auth, "Bobby", offlineUuid), is(true));
+        assertThat(invokeShouldSkipPreJoinDialogForPremium(listener, auth, "Bobby", offlineUuid), is(false));
     }
 
     @Test
@@ -668,10 +673,23 @@ public class PaperDialogFlowListenerTest {
 
     private static boolean invokeShouldSkipPreJoinDialogForPremium(PaperDialogFlowListener listener,
                                                                    PlayerAuth auth, String playerName, UUID playerId) throws ReflectiveOperationException {
+        PreJoinDialogService sessions = new PreJoinDialogService();
+        long sessionId = sessions.openSession(playerName.toLowerCase(java.util.Locale.ROOT));
+        setField(listener, "preJoinDialogService", sessions);
+        PlayerConfigurationConnection connection = mockConnection(playerName);
+        given(connection.isConnected()).willReturn(true);
+        connectionSessions(listener).put(connection, sessionId);
+        var verifierField = PaperDialogFlowListener.class.getDeclaredField("premiumLoginVerifier");
+        verifierField.setAccessible(true);
+        if (verifierField.get(listener) == null) {
+            setField(listener, "premiumLoginVerifier", mock(PremiumLoginVerifier.class,
+                withSettings().mockMaker(MockMakers.INLINE)));
+        }
         var method = PaperDialogFlowListener.class
-            .getDeclaredMethod("shouldSkipPreJoinDialogForPremium", PlayerAuth.class, String.class, UUID.class);
+            .getDeclaredMethod("verifyPremium", PlayerConfigurationConnection.class, long.class,
+                PlayerAuth.class, String.class, UUID.class);
         method.setAccessible(true);
-        return (boolean) method.invoke(listener, auth, playerName, playerId);
+        return (boolean) method.invoke(listener, connection, sessionId, auth, playerName, playerId);
     }
 
     @Test
@@ -839,6 +857,42 @@ public class PaperDialogFlowListenerTest {
 
     private static void seedSession(PaperDialogFlowListener listener, PlayerConfigurationConnection connection,
                                     String responseField, CompletableFuture<String> future) throws Exception {
+        given(connection.isConnected()).willReturn(true);
+        var sessionField = PaperDialogFlowListener.class.getDeclaredField("preJoinDialogService");
+        sessionField.setAccessible(true);
+        PreJoinDialogService sessions = (PreJoinDialogService) sessionField.get(listener);
+        if (sessions == null) {
+            sessions = mock(PreJoinDialogService.class, withSettings().mockMaker(MockMakers.INLINE));
+            setField(listener, "preJoinDialogService", sessions);
+        }
+        lenient().when(sessions.isSessionCurrent(SESSION_ID)).thenReturn(true);
+        lenient().when(sessions.verifyPassword(anyLong(), any(PlayerAuth.class), org.mockito.ArgumentMatchers.anyBoolean()))
+            .thenReturn(true);
+        lenient().when(sessions.verifyRegistration(SESSION_ID)).thenReturn(true);
+        var bukkitField = PaperDialogFlowListener.class.getDeclaredField("bukkitService");
+        bukkitField.setAccessible(true);
+        BukkitService scheduler = (BukkitService) bukkitField.get(listener);
+        if (scheduler == null) {
+            scheduler = mock(BukkitService.class, withSettings().mockMaker(MockMakers.INLINE));
+            setField(listener, "bukkitService", scheduler);
+        }
+        lenient().when(scheduler.runTaskAsynchronously(any(Runnable.class))).thenAnswer(call -> {
+            call.<Runnable>getArgument(0).run();
+            return null;
+        });
+        var commonField = PaperDialogFlowListener.class.getDeclaredField("commonService");
+        commonField.setAccessible(true);
+        CommonService common = (CommonService) commonField.get(listener);
+        if (common != null) lenient().when(common.getProperty(RegistrationSettings.IS_ENABLED)).thenReturn(true);
+        var validationField = PaperDialogFlowListener.class.getDeclaredField("validationService");
+        validationField.setAccessible(true);
+        ValidationService validation = (ValidationService) validationField.get(listener);
+        if (validation != null) lenient().when(validation.fulfillsNameRestrictions(anyString(), any())).thenReturn(true);
+        var sourceField = PaperDialogFlowListener.class.getDeclaredField("dataSource");
+        sourceField.setAccessible(true);
+        if (sourceField.get(listener) == null) {
+            setField(listener, "dataSource", mock(DataSource.class, withSettings().mockMaker(MockMakers.INLINE)));
+        }
         connectionSessions(listener).put(connection, SESSION_ID);
         pendingResponses(listener, responseField).put(SESSION_ID, future);
     }

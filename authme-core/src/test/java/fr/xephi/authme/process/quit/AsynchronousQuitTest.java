@@ -76,7 +76,7 @@ class AsynchronousQuitTest {
         asynchronousQuit.processQuit(player);
 
         verify(proxySessionManager).removeLoginRequest("bobby");
-        verify(premiumLoginVerifier).removeVerified("bobby");
+        verify(premiumLoginVerifier).removeVerified("bobby", player.getAddress());
         verify(playerCache).removePlayer("bobby");
     }
 

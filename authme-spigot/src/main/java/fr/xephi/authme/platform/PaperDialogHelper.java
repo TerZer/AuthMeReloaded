@@ -71,6 +71,11 @@ public final class PaperDialogHelper {
             PaperDialogActionKeys.PRE_JOIN_RECOVERY_CANCEL);
     }
 
+    public static Dialog createPreJoinTotpDialog(DialogWindowSpec dialog) {
+        return createPreJoinDialog(dialog, false, PaperDialogActionKeys.PRE_JOIN_TOTP_SUBMIT,
+            PaperDialogActionKeys.PRE_JOIN_LOGIN_CANCEL);
+    }
+
     public static Dialog createPreJoinRegisterDialog(DialogWindowSpec dialog) {
         return createPreJoinDialog(dialog, dialog.canCloseWithEscape(),
             PaperDialogActionKeys.PRE_JOIN_REGISTER_SUBMIT, PaperDialogActionKeys.PRE_JOIN_REGISTER_CANCEL);

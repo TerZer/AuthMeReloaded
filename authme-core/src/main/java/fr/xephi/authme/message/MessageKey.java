@@ -346,6 +346,9 @@ public enum MessageKey {
     /** Your secret code is %code. You can scan it from here %url */
     TWO_FACTOR_CREATE("two_factor.code_created", "%code", "%url"),
 
+    /** Enter the secret %code manually in your authenticator app for issuer %issuer. */
+    TWO_FACTOR_CREATE_MANUAL("two_factor.code_created_manual", "%code", "%issuer"),
+
     /** Please confirm your code with /2fa confirm &lt;code&gt; */
     TWO_FACTOR_CREATE_CONFIRMATION_REQUIRED("two_factor.confirmation_required"),
 

@@ -114,3 +114,6 @@ nb-configuration.xml
 ### Git ###
 # Don't exclude the .gitignore itself
 !.gitignore
+
+# Keep deployment notes private.
+/docs/TERZER_SETUP.md

@@ -7,6 +7,7 @@ import fr.xephi.authme.data.auth.PlayerAuth;
 import fr.xephi.authme.security.totp.TotpAuthenticator.TotpGenerationResult;
 import fr.xephi.authme.settings.Settings;
 import fr.xephi.authme.settings.properties.PluginSettings;
+import fr.xephi.authme.settings.properties.SecuritySettings;
 import fr.xephi.authme.util.Utils;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +34,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
@@ -63,13 +65,14 @@ class TotpAuthenticatorTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"MCtopia", "UT:Rebirth"})
-    void shouldGenerateTotpKey(String serverName) {
+    void shouldGenerateExternalQrCodeOnlyWithExplicitOptIn(String serverName) {
         // Use the GoogleAuthenticator instance the TotpAuthenticator normally creates to test its parameters
         totpAuthenticator = new TotpAuthenticator(settings);
 
         Player player = mock(Player.class);
         given(player.getName()).willReturn("Bobby");
         given(settings.getProperty(PluginSettings.SERVER_NAME)).willReturn(serverName);
+        given(settings.getProperty(SecuritySettings.TOTP_ALLOW_EXTERNAL_QR_SERVICE)).willReturn(true);
         String issuer = serverName.replace(':', '-');
 
         TotpGenerationResult key1 = totpAuthenticator.generateTotpKey(player);
@@ -85,6 +88,19 @@ class TotpAuthenticatorTest {
         assertThat(key1.getAuthenticatorQrCodeUrl(), containsString(URLEncoder.encode(
             "otpauth://totp/" + issuer + ":Bobby?secret=" + key1.getTotpKey() + "&issuer=" + issuer + "&",
             StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void shouldGenerateManualSetupSecretWithoutAnExternalUrlByDefault() {
+        totpAuthenticator = new TotpAuthenticator(settings);
+        given(settings.getProperty(SecuritySettings.TOTP_ALLOW_EXTERNAL_QR_SERVICE))
+            .willReturn(SecuritySettings.TOTP_ALLOW_EXTERNAL_QR_SERVICE.getDefaultValue());
+
+        TotpGenerationResult result = totpAuthenticator.generateTotpKey(mock(Player.class));
+
+        assertThat(SecuritySettings.TOTP_ALLOW_EXTERNAL_QR_SERVICE.getDefaultValue(), equalTo(false));
+        assertThat(result.getTotpKey(), stringWithLength(32));
+        assertThat(result.getAuthenticatorQrCodeUrl(), nullValue());
     }
 
     @Test

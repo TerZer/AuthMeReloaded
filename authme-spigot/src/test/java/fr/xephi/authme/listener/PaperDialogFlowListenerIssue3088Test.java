@@ -11,6 +11,8 @@ import fr.xephi.authme.platform.PaperDialogHelper;
 import fr.xephi.authme.process.register.RegisterSecondaryArgument;
 import fr.xephi.authme.process.register.RegistrationType;
 import fr.xephi.authme.service.CommonService;
+import fr.xephi.authme.service.BukkitService;
+import fr.xephi.authme.datasource.DataSource;
 import fr.xephi.authme.service.DialogWindowService;
 import fr.xephi.authme.service.PreJoinDialogService;
 import fr.xephi.authme.service.ValidationService;
@@ -60,6 +62,16 @@ public class PaperDialogFlowListenerIssue3088Test {
         setField(listener, "dialogWindowService", dialogWindowService);
         setField(listener, "preJoinDialogService", preJoinDialogService);
         setField(listener, "registrationCaptchaManager", captchaManager);
+        BukkitService scheduler = mock(BukkitService.class, withSettings().mockMaker(MockMakers.INLINE));
+        setField(listener, "bukkitService", scheduler);
+        setField(listener, "dataSource", mock(DataSource.class, withSettings().mockMaker(MockMakers.INLINE)));
+        given(scheduler.runTaskAsynchronously(any(Runnable.class))).willAnswer(call -> {
+            call.<Runnable>getArgument(0).run();
+            return null;
+        });
+        given(preJoinDialogService.isSessionCurrent(SESSION_ID)).willReturn(true);
+        given(commonService.getProperty(RegistrationSettings.IS_ENABLED)).willReturn(true);
+        given(validationService.fulfillsNameRestrictions(any(), any())).willReturn(true);
 
         given(commonService.getProperty(RegistrationSettings.REGISTRATION_TYPE))
             .willReturn(RegistrationType.PASSWORD);
@@ -75,6 +87,7 @@ public class PaperDialogFlowListenerIssue3088Test {
 
         CompletableFuture<String> future = new CompletableFuture<>();
         PlayerConfigurationConnection connection = mockConnection("Bobby", audience);
+        given(connection.isConnected()).willReturn(true);
         connectionSessions(listener).put(connection, SESSION_ID);
         pendingResponses(listener, "pendingRegisterResponses").put(SESSION_ID, future);
 

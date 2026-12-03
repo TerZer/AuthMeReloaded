@@ -29,6 +29,7 @@ import fr.xephi.authme.service.PremiumService;
 import fr.xephi.authme.service.ProxyLoginRequestValidator;
 import fr.xephi.authme.service.SessionService;
 import fr.xephi.authme.service.ValidationService;
+import fr.xephi.authme.security.crypts.HashedPassword;
 import fr.xephi.authme.service.bungeecord.BungeeSender;
 import fr.xephi.authme.settings.WelcomeMessageConfiguration;
 import fr.xephi.authme.settings.commandconfig.CommandManager;
@@ -136,7 +137,7 @@ public class AsynchronousJoinTest {
         setBukkitServiceToRunTaskLater(bukkitService);
         given(service.getProperty(PremiumSettings.ENABLE_PREMIUM)).willReturn(false);
         givenEventsAreCalledWithoutListeners();
-        given(preJoinDialogService.consumeSession(anyString()))
+        given(preJoinDialogService.consumeSession(anyString(), any()))
             .willReturn(PreJoinDialogService.PendingDialogState.NONE);
     }
 
@@ -409,7 +410,94 @@ public class AsynchronousJoinTest {
     }
 
     private void givenPendingDialogState(PreJoinDialogService.PendingDialogState state) {
-        given(preJoinDialogService.consumeSession("bobby")).willReturn(state);
+        given(preJoinDialogService.consumeSession(eq("bobby"), any())).willReturn(state);
+    }
+
+    @Test
+    public void shouldUseRetainedPremiumProofWithoutRequiringAnUnexpiredUsernameCache() {
+        Player player = givenRegisteredPlayer();
+        PlayerAuth account = verifiedAccount();
+        UUID premium = UUID.randomUUID();
+        account.setPremiumUuid(premium);
+        given(database.getAuth("bobby")).willReturn(account);
+        given(service.getProperty(PremiumSettings.ENABLE_PREMIUM)).willReturn(true);
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.verifyPremium(session, account, premium, false);
+        PreJoinDialogService.Verification proof = nativeSessions.verification(session);
+        givenPendingDialogState(nativeSessions.peekSession(session));
+
+        asynchronousJoin.processJoin(player);
+
+        verify(asynchronousLogin).loginFromPreJoin(player, proof);
+        verify(premiumLoginVerifier, never()).consumeVerifiedUuid(anyString(), any());
+        verify(limboService, never()).createLimboPlayer(eq(player), anyBoolean());
+    }
+
+    @Test
+    public void shouldFinalizeRetainedPendingPremiumAfterItsCandidateCacheExpires() {
+        Player player = givenRegisteredPlayer();
+        PlayerAuth account = verifiedAccount();
+        UUID premium = UUID.randomUUID();
+        given(database.getAuth("bobby")).willReturn(account);
+        given(service.getProperty(PremiumSettings.ENABLE_PREMIUM)).willReturn(true);
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.verifyPremium(session, account, premium, true);
+        PreJoinDialogService.Verification proof = nativeSessions.verification(session);
+        givenPendingDialogState(nativeSessions.peekSession(session));
+        doAnswer(invocation -> {
+            account.setPremiumUuid(premium);
+            return null;
+        }).when(premiumService).finalizePendingPremium(player, premium);
+
+        asynchronousJoin.processJoin(player);
+
+        verify(premiumService).finalizePendingPremium(player, premium);
+        verify(asynchronousLogin).loginFromPreJoin(player, proof);
+        verify(premiumLoginVerifier, never()).consumeVerifiedUuid(anyString(), any());
+    }
+
+    @Test
+    public void shouldContinueCompletedTotpWithoutStagedPlaintextOrAnotherChallenge() {
+        Player player = givenRegisteredPlayer();
+        PlayerAuth account = verifiedAccount();
+        account.setTotpKey("verified-factor");
+        given(database.getAuth("bobby")).willReturn(account);
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.verifyPassword(session, account, true);
+        PreJoinDialogService.Verification proof = nativeSessions.verification(session);
+        givenPendingDialogState(nativeSessions.peekSession(session));
+
+        asynchronousJoin.processJoin(player);
+
+        verify(asynchronousLogin).loginFromPreJoin(player, proof);
+        verify(asynchronousLogin, never()).login(eq(player), anyString());
+        verify(asynchronousLogin, never()).forceLogin(player);
+    }
+
+    @Test
+    public void shouldRejectProofWhenAccountCredentialsChangedBeforeNativeJoin() {
+        Player player = givenRegisteredPlayer();
+        PlayerAuth account = verifiedAccount();
+        given(database.getAuth("bobby")).willReturn(account);
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.verifyPassword(session, account, false);
+        givenPendingDialogState(nativeSessions.peekSession(session));
+        account.setPassword(new HashedPassword("changed-hash"));
+
+        asynchronousJoin.processJoin(player);
+
+        verify(player).kickPlayer(any());
+        verify(asynchronousLogin, never()).loginFromPreJoin(eq(player), any());
+        verify(limboService, never()).createLimboPlayer(eq(player), anyBoolean());
+    }
+
+    private static PlayerAuth verifiedAccount() {
+        return PlayerAuth.builder().name("bobby").password(new HashedPassword("native-hash", "native-salt"))
+            .registrationDate(123456L).build();
     }
 
     @Test

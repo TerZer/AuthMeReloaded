@@ -183,7 +183,7 @@ public class AsynchronousJoin implements AsynchronousProcess {
         // getAddress() is null if the player disconnected before this async task ran.
         InetSocketAddress address = player.getAddress();
         String ip = address == null ? null : address.getAddress().getHostAddress();
-        PreJoinDialogService.PendingDialogState dialogState = preJoinDialogService.consumeSession(name);
+        PreJoinDialogService.PendingDialogState dialogState = preJoinDialogService.consumeSession(name, address);
         // Applied only after the proxy/premium/session checks below: a late perform.login wins over the kick.
         String pendingKick = dialogState.kickMessage();
 
@@ -215,9 +215,20 @@ public class AsynchronousJoin implements AsynchronousProcess {
 
         // Single account lookup for the whole join: reused for the premium check and forced login.
         PlayerAuth auth = database.getAuth(name);
+        PreJoinDialogService.Verification verification = dialogState.verification();
+        if (verification != null && !verification.matchesAccount(auth)) {
+            ProcessSharedActions.kickPlayer(bukkitService, player,
+                service.retrieveSingleMessage(player, MessageKey.LOGIN_TIMEOUT_ERROR));
+            return;
+        }
 
         // Earliest hook for integrations: before session lookups, premium bypass, limbo and prompts.
         if (handlePreAuthEvent(player, auth, name)) {
+            return;
+        }
+
+        if (verification != null && verification.isPremiumVerification()) {
+            completeVerifiedPremium(player, name, auth, verification);
             return;
         }
 
@@ -237,6 +248,34 @@ public class AsynchronousJoin implements AsynchronousProcess {
         }
 
         processJoinSync(player, name, auth != null, dialogState);
+    }
+
+    /** Uses proof retained by the exact pre-join session, not a short-lived username verifier cache. */
+    private void completeVerifiedPremium(Player player, String name, PlayerAuth auth,
+                                         PreJoinDialogService.Verification verification) {
+        if (!service.getProperty(PremiumSettings.ENABLE_PREMIUM) || !verification.matchesAccount(auth)) {
+            ProcessSharedActions.kickPlayer(bukkitService, player,
+                service.retrieveSingleMessage(player, MessageKey.LOGIN_TIMEOUT_ERROR));
+            return;
+        }
+        if (verification.pendingEnrollment() && !auth.isPremium()) {
+            UUID currentCandidate = pendingPremiumCache.getPendingUuid(name);
+            if (currentCandidate != null && !currentCandidate.equals(verification.premiumUuid())) {
+                ProcessSharedActions.kickPlayer(bukkitService, player,
+                    service.retrieveSingleMessage(player, MessageKey.LOGIN_TIMEOUT_ERROR));
+                return;
+            }
+            pendingPremiumCache.removePending(name);
+            premiumService.finalizePendingPremium(player, verification.premiumUuid());
+            PlayerAuth persisted = database.getAuth(name);
+            if (persisted == null || !persisted.isPremium()
+                || !verification.premiumUuid().equals(persisted.getPremiumUuid())) {
+                ProcessSharedActions.kickPlayer(bukkitService, player,
+                    service.retrieveSingleMessage(player, MessageKey.ERROR));
+                return;
+            }
+        }
+        asynchronousLogin.loginFromPreJoin(player, verification);
     }
 
     /**
@@ -438,6 +477,10 @@ public class AsynchronousJoin implements AsynchronousProcess {
         if (pendingRegistration != null) {
             return () -> processPendingRegistration(player, pendingRegistration);
         }
+        PreJoinDialogService.Verification verification = dialogState.verification();
+        if (verification != null && verification.isPasswordVerification()) {
+            return () -> asynchronousLogin.loginFromPreJoin(player, verification);
+        }
         String pendingLoginPassword = dialogState.loginPassword();
         if (pendingLoginPassword != null) {
             return () -> asynchronousLogin.login(player, pendingLoginPassword);
@@ -608,7 +651,7 @@ public class AsynchronousJoin implements AsynchronousProcess {
             return false;
         }
         // UUID v3 = Bukkit offline UUID: require cryptographic session verification via PacketEvents.
-        UUID verifiedUuid = premiumLoginVerifier.consumeVerifiedUuid(name);
+        UUID verifiedUuid = premiumLoginVerifier.consumeVerifiedUuid(name, player.getAddress());
         return verifiedUuid != null && verifiedUuid.equals(auth.getPremiumUuid());
     }
 
@@ -631,7 +674,7 @@ public class AsynchronousJoin implements AsynchronousProcess {
         if (pendingUuid == null) {
             return false;
         }
-        UUID verified = premiumLoginVerifier.consumeVerifiedUuid(name);
+        UUID verified = premiumLoginVerifier.consumeVerifiedUuid(name, player.getAddress());
         pendingPremiumCache.removePending(name);
         return finalizeWithProof(player, name, pendingUuid, verified);
     }

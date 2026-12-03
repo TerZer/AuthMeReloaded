@@ -66,6 +66,14 @@ public final class SecuritySettings implements SettingsHolder {
     public static final Property<Boolean> ENABLE_CAPTCHA_FOR_REGISTRATION =
         newProperty("Security.captcha.requireForRegistration", false);
 
+    @Comment({
+        "Allow external QR-code service links when setting up TOTP. Disabled by default;",
+        "players can enter the secret manually in their authenticator app instead.",
+        "Opening an enabled QR link shares the reusable TOTP secret with api.qrserver.com."
+    })
+    public static final Property<Boolean> TOTP_ALLOW_EXTERNAL_QR_SERVICE =
+        newProperty("settings.security.totp.allowExternalQrService", false);
+
     @Comment("Minimum length of password")
     public static final Property<Integer> MIN_PASSWORD_LENGTH =
         newProperty("settings.security.minPasswordLength", 5);

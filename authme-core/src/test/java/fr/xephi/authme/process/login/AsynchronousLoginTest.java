@@ -17,6 +17,9 @@ import fr.xephi.authme.platform.DialogAdapter;
 import fr.xephi.authme.platform.DialogInputSpec;
 import fr.xephi.authme.platform.DialogWindowSpec;
 import fr.xephi.authme.security.PasswordSecurity;
+import fr.xephi.authme.security.crypts.HashedPassword;
+import fr.xephi.authme.process.SyncProcessManager;
+import fr.xephi.authme.service.PreJoinDialogService;
 import fr.xephi.authme.service.BukkitService;
 import fr.xephi.authme.service.CancellableTask;
 import fr.xephi.authme.service.CommonService;
@@ -102,6 +105,8 @@ class AsynchronousLoginTest {
     private DialogStateService dialogStateService;
     @Mock
     private DialogWindowService dialogWindowService;
+    @Mock
+    private SyncProcessManager syncProcessManager;
 
     @BeforeAll
     static void initLogger() {
@@ -359,6 +364,53 @@ class AsynchronousLoginTest {
         given(commonService.getProperty(PluginSettings.USE_ASYNC_TASKS)).willReturn(false);
         given(loginCaptchaManager.isCaptchaRequired("bobby")).willReturn(false);
         given(passwordSecurity.comparePassword("hunter2", auth.getPassword(), "bobby")).willReturn(true);
+    }
+
+    @Test
+    void shouldFinishVerifiedTotpLoginWithoutRehashingOrRequestingTheCodeAgain() {
+        Player player = mockPlayer("bobby", "203.0.113.5");
+        given(player.isOnline()).willReturn(true);
+        PlayerAuth auth = PlayerAuth.builder().name("bobby").password(new HashedPassword("hash"))
+            .totpKey("verified-factor").build();
+        given(dataSource.getAuth("bobby")).willReturn(auth);
+        given(commonService.getProperty(DatabaseSettings.MYSQL_COL_GROUP)).willReturn("");
+        given(commonService.getProperty(PluginSettings.USE_ASYNC_TASKS)).willReturn(false);
+        given(commonService.getProperty(RestrictionSettings.MAX_LOGIN_PER_IP)).willReturn(0);
+        given(commonService.getProperty(RestrictionSettings.DISPLAY_OTHER_ACCOUNTS)).willReturn(false);
+        given(commonService.getProperty(EmailSettings.RECALL_PLAYERS)).willReturn(false);
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.verifyPassword(session, auth, true);
+
+        asynchronousLogin.loginFromPreJoin(player, nativeSessions.verification(session));
+
+        verify(playerCache).updatePlayer(auth);
+        verify(dataSource).setLogged("bobby");
+        verifyNoInteractions(passwordSecurity);
+        verify(limboService, never()).getLimboPlayer(player);
+        verify(dialogAdapter, never()).showTotpDialog(eq(player), any());
+    }
+
+    @Test
+    void legacyPreLoginVetoStillAppliesToVerifiedNativeCredentials() {
+        Player player = mockPlayer("bobby", "203.0.113.5");
+        PlayerAuth auth = PlayerAuth.builder().name("bobby").password(new HashedPassword("hash")).build();
+        given(dataSource.getAuth("bobby")).willReturn(auth);
+        given(commonService.getProperty(DatabaseSettings.MYSQL_COL_GROUP)).willReturn("");
+        given(commonService.getProperty(PluginSettings.USE_ASYNC_TASKS)).willReturn(false);
+        doAnswer(invocation -> {
+            invocation.<AuthMeAsyncPreLoginEvent>getArgument(0).setCanLogin(false);
+            return null;
+        }).when(bukkitService).callEvent(any(AuthMeAsyncPreLoginEvent.class));
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.verifyPassword(session, auth, false);
+
+        asynchronousLogin.loginFromPreJoin(player, nativeSessions.verification(session));
+
+        verify(playerCache, never()).updatePlayer(any());
+        verify(dataSource, never()).setLogged(anyString());
+        verifyNoInteractions(passwordSecurity);
     }
 
     private static Player mockPlayer(String name, String ip) {

@@ -8,6 +8,7 @@ import net.kyori.adventure.key.Key;
 public final class PaperDialogActionKeys {
 
     public static final Key PRE_JOIN_LOGIN_SUBMIT = Key.key("authme:prejoin-login/submit");
+    public static final Key PRE_JOIN_TOTP_SUBMIT = Key.key("authme:prejoin-totp/submit");
     public static final Key PRE_JOIN_LOGIN_CANCEL = Key.key("authme:prejoin-login/cancel");
     public static final Key PRE_JOIN_LOGIN_RECOVERY = Key.key("authme:prejoin-login/recovery");
     public static final Key PRE_JOIN_RECOVERY_SUBMIT = Key.key("authme:prejoin-recovery/submit");

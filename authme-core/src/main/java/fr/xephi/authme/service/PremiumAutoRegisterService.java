@@ -105,7 +105,8 @@ public class PremiumAutoRegisterService {
             ProxySessionManager.ProxyLoginRequest request = proxySessionManager.getLoginRequest(name);
             return request == null ? null : request.verifiedPremiumUuid();
         }
-        return consume ? premiumLoginVerifier.consumeVerifiedUuid(name) : premiumLoginVerifier.getVerifiedUuid(name);
+        return consume ? premiumLoginVerifier.consumeVerifiedUuid(name, player.getAddress())
+            : premiumLoginVerifier.getVerifiedUuid(name, player.getAddress());
     }
 
     private void createAccount(Player player, UUID premiumUuid) {

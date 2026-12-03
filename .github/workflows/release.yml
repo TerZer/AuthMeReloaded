@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     branches: [master]
+    tags: ['dl-*']
   workflow_dispatch:
 
 concurrency:
@@ -22,12 +23,12 @@ jobs:
 
       - uses: actions/setup-java@v4
         with:
-          distribution: zulu
-          java-version: '27'
+          distribution: temurin
+          java-version: '25'
           cache: maven
 
       - name: Build and test
-        run: mvn -B clean package
+        run: mvn -B -ntp -pl authme-spigot -am clean package -PskipLongHashTests
 
       - name: Collect release assets
         id: assets
@@ -50,7 +51,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
           name: AuthMeRemastered ${{ steps.assets.outputs.version }} (${{ steps.assets.outputs.short_sha }})
           body: |

@@ -30,6 +30,16 @@ public class PendingConnectionRegistry {
         return claim != null && !claim.isStale() && claim.connectionKey.equals(connectionKey(connection));
     }
 
+    /** Renews only this connection's existing reservation; never takes over another live connection. */
+    public boolean renewClaim(String name, PlayerConnection connection, long ttlMillis) {
+        String key = connectionKey(connection);
+        Claim claim = claims.computeIfPresent(normalize(name), (ignored, existing) -> {
+            if (!existing.connectionKey.equals(key) || !connection.isConnected()) return existing;
+            return new Claim(key, connection, System.currentTimeMillis() + ttlMillis);
+        });
+        return claim != null && !claim.isStale() && claim.connectionKey.equals(key);
+    }
+
     public boolean isClaimedByOtherConnection(String name, PlayerConnection connection) {
         Claim claim = claims.get(normalize(name));
         return claim != null && !claim.isStale() && !claim.connectionKey.equals(connectionKey(connection));

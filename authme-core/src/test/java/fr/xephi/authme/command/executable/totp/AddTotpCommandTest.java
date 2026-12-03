@@ -10,6 +10,8 @@ import fr.xephi.authme.message.MessageKey;
 import fr.xephi.authme.message.Messages;
 import fr.xephi.authme.security.totp.GenerateTotpService;
 import fr.xephi.authme.security.totp.TotpAuthenticator.TotpGenerationResult;
+import fr.xephi.authme.settings.Settings;
+import fr.xephi.authme.settings.properties.PluginSettings;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,6 +27,7 @@ import static fr.xephi.authme.listener.TestPlayerUtils.mockPlayerWithName;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /**
  * Test for {@link AddTotpCommand}.
@@ -42,6 +45,8 @@ public class AddTotpCommandTest {
     private PlayerCache playerCache;
     @Mock
     private Messages messages;
+    @Mock
+    private Settings settings;
 
     @ParameterizedTest
     @MethodSource("invalidStates")
@@ -62,6 +67,22 @@ public class AddTotpCommandTest {
         return Stream.of(
             Arguments.of(null, MessageKey.NOT_LOGGED_IN),
             Arguments.of(PlayerAuth.builder().name("bob").totpKey("TOTP2345").build(), MessageKey.TWO_FACTOR_ALREADY_ENABLED));
+    }
+
+    @Test
+    public void shouldDeliverManualSetupSecretAndConfirmationWithoutAUrl() {
+        Player player = mockPlayerWithName("charles");
+        PlayerAuth auth = PlayerAuth.builder().name("charles").build();
+        given(playerCache.getAuth("charles")).willReturn(auth);
+        given(generateTotpService.generateTotpKey(player))
+            .willReturn(new TotpGenerationResult("777Key214", null));
+        given(settings.getProperty(PluginSettings.SERVER_NAME)).willReturn("Example:Server");
+
+        addTotpCommand.runCommand(player, Collections.emptyList());
+
+        verify(messages).send(player, MessageKey.TWO_FACTOR_CREATE_MANUAL, "777Key214", "Example-Server");
+        verify(messages).send(player, MessageKey.TWO_FACTOR_CREATE_CONFIRMATION_REQUIRED);
+        verifyNoMoreInteractions(messages);
     }
 
     @Test

@@ -196,6 +196,7 @@ time:
 # Two-factor authentication
 two_factor:
     code_created: '&2Jūsų slaptas kodas yra %code. Jį galite nuskenuoti čia: %url'
+    code_created_manual: '&2Autentifikavimo programėlėje pridėkite %issuer paskyrą ir rankiniu būdu įveskite šį slaptą raktą: %code. Pasirinkite laiku pagrįstą kodą (TOTP). Rakto niekam neatskleiskite.'
     confirmation_required: 'Patvirtinkite savo kodą su: /2fa confirm <kodas>'
     code_required: 'Patvirkinkite savo kodą su: /2fa code <kodas>'
     already_enabled: 'Jūs jau turite dviejų faktorių autentifikaciją!'
