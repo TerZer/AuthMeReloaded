@@ -140,4 +140,49 @@ class PreJoinVerificationTest {
         return PlayerAuth.builder().name("alice").password(new HashedPassword("hash-secret", "salt-secret"))
             .registrationDate(123456L).build();
     }
+
+    @Test
+    void forceLoginProofRequiresApprovedCurrentSessionAndExistingMatchingAccount() {
+        PreJoinDialogService service = new PreJoinDialogService();
+        long session = service.openSession("alice");
+        service.bindSessionConnection(session, FIRST);
+        PlayerAuth account = account();
+        account.setTotpKey("factor-secret");
+        assertFalse(service.verifyForceLogin(session, account));
+        CompletableFuture<String> waiting = new CompletableFuture<>();
+        service.registerPreJoinFuture(session, waiting);
+        assertTrue(service.approvePreJoinForceLogin("alice"));
+        assertFalse(service.verifyForceLogin(session, null));
+        assertFalse(service.verifyForceLogin(session, PlayerAuth.builder().name("other").build()));
+        assertTrue(service.verifyForceLogin(session, account));
+        PreJoinDialogService.Verification proof = service.verification(session);
+        assertEquals(AuthenticationMethod.FORCE_LOGIN, proof.method());
+        assertTrue(proof.isForceLoginVerification());
+        assertFalse(proof.isPasswordVerification());
+        assertTrue(proof.matchesAccount(account));
+        assertSame(PreJoinDialogService.PendingDialogState.NONE, service.consumeSession("alice", SECOND));
+        assertSame(proof, service.consumeSession("alice", FIRST).verification());
+        assertSame(PreJoinDialogService.PendingDialogState.NONE, service.consumeSession("alice", FIRST));
+        account.setPassword(new HashedPassword("replacement"));
+        assertFalse(proof.matchesAccount(account));
+    }
+
+    @Test
+    void completedOrSupersededDialogCannotCreateOrTransferForceLoginApproval() {
+        PreJoinDialogService service = new PreJoinDialogService();
+        long old = service.openSession("alice");
+        service.bindSessionConnection(old, FIRST);
+        CompletableFuture<String> completed = CompletableFuture.completedFuture("timeout");
+        service.registerPreJoinFuture(old, completed);
+        assertFalse(service.approvePreJoinForceLogin("alice"));
+        assertFalse(service.peekSession(old).forceLogin());
+        CompletableFuture<String> waiting = new CompletableFuture<>();
+        service.registerPreJoinFuture(old, waiting);
+        assertTrue(service.approvePreJoinForceLogin("alice"));
+        long current = service.openSession("alice");
+        service.bindSessionConnection(current, SECOND);
+        assertFalse(service.verifyForceLogin(old, account()));
+        assertFalse(service.verifyForceLogin(current, account()));
+        assertNull(service.verification(current));
+    }
 }

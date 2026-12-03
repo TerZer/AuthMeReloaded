@@ -13,14 +13,18 @@ import fr.xephi.authme.settings.properties.RegistrationSettings;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.net.InetSocketAddress;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -50,6 +54,12 @@ class ProcessSyncPasswordRegisterTest {
     @BeforeAll
     static void initLogger() {
         TestHelper.setupLogger();
+    }
+
+    @BeforeEach
+    void setUpPlayerAddress() {
+        // The shared logger may enable FINE logging, which resolves the registration IP.
+        lenient().when(player.getAddress()).thenReturn(new InetSocketAddress("203.0.113.5", 50000));
     }
 
     @Test

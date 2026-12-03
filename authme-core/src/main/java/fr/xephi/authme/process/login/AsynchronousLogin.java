@@ -126,7 +126,8 @@ public class AsynchronousLogin implements AsynchronousProcess {
      * is not requested or replayed a second time, and no plaintext password needs to survive admission.
      */
     public void loginFromPreJoin(Player player, Verification verification) {
-        if (verification == null || (!verification.isPasswordVerification() && !verification.isPremiumVerification())) {
+        if (verification == null || (!verification.isPasswordVerification() && !verification.isPremiumVerification()
+            && !verification.isForceLoginVerification())) {
             return;
         }
         login(player, null, verification.isPremiumVerification() && bungeeSender.isEnabled(), verification);

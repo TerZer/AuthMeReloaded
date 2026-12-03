@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -133,5 +135,90 @@ class PaperVerifiedAdmissionTest {
             PlayerConfigurationConnection.class, long.class, String.class);
         method.setAccessible(true);
         method.invoke(listener, connection, id, "Bobby");
+    }
+
+    @Test
+    void authorizedForceLoginStillWaitsForExtensionAdmissionBeforeApproving() throws Exception {
+        account.setTotpKey("factor-not-supplied-by-player");
+        var dialog = new CompletableFuture<String>();
+        sessions.registerPreJoinFuture(id, dialog);
+        assertTrue(sessions.approvePreJoinForceLogin("bobby"));
+        var packLoaded = new CompletableFuture<Void>();
+        var taskStarted = new CountDownLatch(1);
+        doAnswer(call -> {
+            PreJoinVerifiedEvent event = call.getArgument(0);
+            dispatched.set(event);
+            assertEquals(PreJoinVerifiedEvent.AuthenticationMethod.FORCE_LOGIN, event.getAuthenticationMethod());
+            event.addTask(() -> { taskStarted.countDown(); return packLoaded; });
+            return null;
+        }).when(bukkit).callEvent(any());
+        var admission = CompletableFuture.runAsync(() -> {
+            try { runAdmission(); }
+            catch (Exception error) { throw new RuntimeException(error); }
+        });
+        try {
+            assertTrue(taskStarted.await(2, TimeUnit.SECONDS));
+            assertFalse(admission.isDone());
+            assertFalse(dispatched.get().isAdmissionApproved());
+        } finally {
+            packLoaded.complete(null);
+        }
+        admission.get(2, TimeUnit.SECONDS);
+        assertTrue(dispatched.get().isAdmissionApproved());
+        assertSame(connection, dispatched.get().getConnection(PlayerConfigurationConnection.class));
+        verify(connection, never()).disconnect(any());
+    }
+
+    @Test
+    void forcedLoginDoesNotApproveWhenAccountChangesDuringPackTask() throws Exception {
+        var dialog = new CompletableFuture<String>();
+        sessions.registerPreJoinFuture(id, dialog);
+        assertTrue(sessions.approvePreJoinForceLogin("bobby"));
+        doAnswer(call -> {
+            PreJoinVerifiedEvent event = call.getArgument(0);
+            dispatched.set(event);
+            event.addTask(() -> {
+                account.setPassword(new HashedPassword("replacement-after-force-approval"));
+                return CompletableFuture.completedFuture(null);
+            });
+            return null;
+        }).when(bukkit).callEvent(any());
+        runAdmission();
+        assertFalse(dispatched.get().isAdmissionApproved());
+        verify(connection).disconnect(any());
+    }
+
+    @Test
+    void forcedLoginDoesNotApproveSupersededSession() throws Exception {
+        var dialog = new CompletableFuture<String>();
+        sessions.registerPreJoinFuture(id, dialog);
+        assertTrue(sessions.approvePreJoinForceLogin("bobby"));
+        doAnswer(call -> {
+            PreJoinVerifiedEvent event = call.getArgument(0);
+            dispatched.set(event);
+            event.addTask(() -> {
+                sessions.openSession("bobby");
+                return CompletableFuture.completedFuture(null);
+            });
+            return null;
+        }).when(bukkit).callEvent(any());
+        runAdmission();
+        assertFalse(dispatched.get().isAdmissionApproved());
+        verify(connection).disconnect(any());
+    }
+
+    @Test
+    void failedResourcePackTaskCannotApproveAuthorizedForceLogin() throws Exception {
+        sessions.registerPreJoinFuture(id, new CompletableFuture<>());
+        assertTrue(sessions.approvePreJoinForceLogin("bobby"));
+        doAnswer(call -> {
+            PreJoinVerifiedEvent event = call.getArgument(0);
+            dispatched.set(event);
+            event.addTask(() -> CompletableFuture.failedFuture(new IllegalStateException("pack declined")));
+            return null;
+        }).when(bukkit).callEvent(any());
+        runAdmission();
+        assertFalse(dispatched.get().isAdmissionApproved());
+        verify(connection).disconnect(any());
     }
 }

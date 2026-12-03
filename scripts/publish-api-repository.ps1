@@ -10,7 +10,7 @@ bytes at an existing version are rejected. Publish a new version for a changed A
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [ValidatePattern('^[0-9][A-Za-z0-9._-]*$')]
-    [string] $Version = '6.0.2-prejoin.2',
+    [string] $Version = '6.0.2-prejoin.3',
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._/-]*$')]
     [string] $GitTag = 'codex/prejoin-verification-api',
     [string] $ApiJar,

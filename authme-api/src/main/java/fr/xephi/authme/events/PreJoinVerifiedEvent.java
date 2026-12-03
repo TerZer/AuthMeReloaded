@@ -12,19 +12,22 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /**
- * Fired asynchronously after AuthMe verifies native pre-join credentials and required factors for
- * one configuration connection. No Bukkit Player exists yet. Registered tasks finish before AuthMe
+ * Fired asynchronously after AuthMe verifies native pre-join credentials and required factors, or
+ * accepts an authorized force-login, for one configuration connection. No Bukkit Player exists yet.
+ * Registered tasks finish before AuthMe
  * releases that connection; a rejected event, failed task, timeout or stale session disconnects it.
  *
- * <p>This verifies credentials, not every later Player-based integration policy. Legacy login/register
+ * <p>This records native authentication, not every later Player-based integration policy. Legacy login/register
  * events and registration persistence still run after joining and retain their normal vetoes.
  * No password, hash, second-factor secret or reusable premium proof is exposed by this event.
  */
 public final class PreJoinVerifiedEvent extends CustomEvent {
 
-    /** The native verification completed for this connection. */
+    /** The native authentication decision completed for this connection. */
     public enum AuthenticationMethod {
-        PASSWORD, PASSWORD_TOTP, REGISTRATION, PREMIUM, PREMIUM_ENROLLMENT
+        PASSWORD, PASSWORD_TOTP, REGISTRATION, PREMIUM, PREMIUM_ENROLLMENT,
+        /** An authorized server-side force-login; credentials were deliberately bypassed. */
+        FORCE_LOGIN
     }
 
     private static final HandlerList handlers = new HandlerList();

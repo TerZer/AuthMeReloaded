@@ -452,6 +452,7 @@ public class PaperDialogFlowListenerTest {
         ProxySessionManager proxySessionManager = mock(ProxySessionManager.class, withSettings().mockMaker(MockMakers.INLINE));
         PremiumLoginVerifier premiumLoginVerifier = mock(PremiumLoginVerifier.class, withSettings().mockMaker(MockMakers.INLINE));
         setField(listener, "commonService", commonService);
+        setField(listener, "messages", mock(Messages.class, withSettings().mockMaker(MockMakers.INLINE)));
         setField(listener, "playerCache", playerCache);
         setField(listener, "dataSource", dataSource);
         setField(listener, "preJoinDialogService", preJoinDialogService);
@@ -480,6 +481,7 @@ public class PaperDialogFlowListenerTest {
         given(premiumLoginVerifier.consumeVerifiedUuid(eq("Bobby"), any())).willReturn(premiumUuid);
         given(preJoinDialogService.openSession("bobby")).willReturn(SESSION_ID);
         given(preJoinDialogService.isSessionCurrent(SESSION_ID)).willReturn(true);
+        given(preJoinDialogService.peekSession(SESSION_ID)).willReturn(PreJoinDialogService.PendingDialogState.NONE);
         given(preJoinDialogService.verifyPremium(SESSION_ID, auth, premiumUuid, false)).willReturn(true);
 
         PlayerProfile profile = mock(PlayerProfile.class, withSettings().mockMaker(MockMakers.INLINE));

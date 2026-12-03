@@ -366,8 +366,9 @@ class AsynchronousLoginTest {
         given(passwordSecurity.comparePassword("hunter2", auth.getPassword(), "bobby")).willReturn(true);
     }
 
-    @Test
-    void shouldFinishVerifiedTotpLoginWithoutRehashingOrRequestingTheCodeAgain() {
+    @ParameterizedTest(name = "forced login: {0}")
+    @ValueSource(booleans = {false, true})
+    void shouldFinishVerifiedOrForcedTotpLoginWithoutRehashingOrRequestingTheCodeAgain(boolean forced) {
         Player player = mockPlayer("bobby", "203.0.113.5");
         given(player.isOnline()).willReturn(true);
         PlayerAuth auth = PlayerAuth.builder().name("bobby").password(new HashedPassword("hash"))
@@ -380,7 +381,13 @@ class AsynchronousLoginTest {
         given(commonService.getProperty(EmailSettings.RECALL_PLAYERS)).willReturn(false);
         PreJoinDialogService nativeSessions = new PreJoinDialogService();
         long session = nativeSessions.openSession("bobby");
-        nativeSessions.verifyPassword(session, auth, true);
+        if (forced) {
+            nativeSessions.registerPreJoinFuture(session, new java.util.concurrent.CompletableFuture<>());
+            nativeSessions.approvePreJoinForceLogin("bobby");
+            nativeSessions.verifyForceLogin(session, auth);
+        } else {
+            nativeSessions.verifyPassword(session, auth, true);
+        }
 
         asynchronousLogin.loginFromPreJoin(player, nativeSessions.verification(session));
 
@@ -391,8 +398,9 @@ class AsynchronousLoginTest {
         verify(dialogAdapter, never()).showTotpDialog(eq(player), any());
     }
 
-    @Test
-    void legacyPreLoginVetoStillAppliesToVerifiedNativeCredentials() {
+    @ParameterizedTest(name = "forced login: {0}")
+    @ValueSource(booleans = {false, true})
+    void legacyPreLoginVetoStillAppliesToVerifiedOrForcedNativeCredentials(boolean forced) {
         Player player = mockPlayer("bobby", "203.0.113.5");
         PlayerAuth auth = PlayerAuth.builder().name("bobby").password(new HashedPassword("hash")).build();
         given(dataSource.getAuth("bobby")).willReturn(auth);
@@ -404,7 +412,13 @@ class AsynchronousLoginTest {
         }).when(bukkitService).callEvent(any(AuthMeAsyncPreLoginEvent.class));
         PreJoinDialogService nativeSessions = new PreJoinDialogService();
         long session = nativeSessions.openSession("bobby");
-        nativeSessions.verifyPassword(session, auth, false);
+        if (forced) {
+            nativeSessions.registerPreJoinFuture(session, new java.util.concurrent.CompletableFuture<>());
+            nativeSessions.approvePreJoinForceLogin("bobby");
+            nativeSessions.verifyForceLogin(session, auth);
+        } else {
+            nativeSessions.verifyPassword(session, auth, false);
+        }
 
         asynchronousLogin.loginFromPreJoin(player, nativeSessions.verification(session));
 

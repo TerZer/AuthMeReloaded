@@ -62,6 +62,7 @@ import org.mockito.quality.Strictness;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -498,6 +499,27 @@ public class AsynchronousJoinTest {
     private static PlayerAuth verifiedAccount() {
         return PlayerAuth.builder().name("bobby").password(new HashedPassword("native-hash", "native-salt"))
             .registrationDate(123456L).build();
+    }
+
+    @Test
+    public void shouldContinueAuthorizedForceLoginWithItsAccountBoundProof() {
+        Player player = givenRegisteredPlayer();
+        PlayerAuth account = verifiedAccount();
+        account.setTotpKey("factor-bypassed-by-administrator");
+        given(database.getAuth("bobby")).willReturn(account);
+        PreJoinDialogService nativeSessions = new PreJoinDialogService();
+        long session = nativeSessions.openSession("bobby");
+        nativeSessions.registerPreJoinFuture(session, new CompletableFuture<>());
+        org.junit.jupiter.api.Assertions.assertTrue(nativeSessions.approvePreJoinForceLogin("bobby"));
+        org.junit.jupiter.api.Assertions.assertTrue(nativeSessions.verifyForceLogin(session, account));
+        PreJoinDialogService.Verification proof = nativeSessions.verification(session);
+        givenPendingDialogState(nativeSessions.peekSession(session));
+
+        asynchronousJoin.processJoin(player);
+
+        verify(asynchronousLogin).loginFromPreJoin(player, proof);
+        verify(asynchronousLogin, never()).login(eq(player), anyString());
+        verify(asynchronousLogin, never()).forceLogin(player);
     }
 
     @Test

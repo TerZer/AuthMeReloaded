@@ -89,9 +89,12 @@ is logged and cannot prevent the join or the dialog.
 ## PreJoinVerifiedEvent: hold configuration after native verification
 
 The TerZer distribution adds `PreJoinVerifiedEvent` for integrations such as required resource packs.
-It is asynchronous and fires only when AuthMe has verified the native credentials and required factors
-for the exact connection. `getAuthenticationMethod()` reports `PASSWORD`, `PASSWORD_TOTP`, `REGISTRATION`,
-`PREMIUM`, or `PREMIUM_ENROLLMENT`. Cancellation, recovery fallback, an incomplete second factor, and an
+It is asynchronous and fires only when AuthMe has verified the native credentials and required factors,
+or accepted an authorized force-login, for the exact connection. `getAuthenticationMethod()` reports `PASSWORD`, `PASSWORD_TOTP`, `REGISTRATION`,
+`PREMIUM`, `PREMIUM_ENROLLMENT`, or `FORCE_LOGIN`. The latter represents an authorized administrative/proxy
+force-login of an existing account on the exact current waiting session, rather than a credential check.
+It still waits for every admission task and revalidates the account and session before continuing.
+Cancellation, recovery fallback, an incomplete second factor without authorized force-login, and an
 unverified premium name never produce a verified event.
 
 The event exposes `getPlayerName()`, `getPlayerId()`, `getAddress()`, `getSessionId()` and the supported
@@ -127,7 +130,7 @@ It bounds admission work after credentials were verified, independently from log
 again. A consumer that guards the final Paper handoff must require this final receipt as well as its own
 resource-pack success. Completing one task alone does not approve the whole admission.
 
-The contract verifies native credentials, **not all policies of later Player-based integrations**. No Bukkit
+The contract records native credential verification or authorized force-login, **not all later Player-based policies**. No Bukkit
 `Player` exists during this event. Legacy `PlayerPreAuthEvent`, `AuthMeAsyncPreLoginEvent`,
 `AuthMeAsyncPreRegisterEvent` and registration persistence retain their normal postjoin behavior and vetoes.
 `REGISTRATION` means the supplied registration details passed native prejoin validation; it does not mean an

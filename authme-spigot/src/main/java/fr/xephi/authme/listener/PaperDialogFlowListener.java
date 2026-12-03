@@ -383,12 +383,19 @@ public class PaperDialogFlowListener implements Listener {
     }
 
     private void verifyAndAwaitAdmission(PlayerConfigurationConnection connection, long sessionId, String name) {
-        PreJoinDialogService.Verification proof = preJoinDialogService.verification(sessionId);
-        if (proof == null) return; // A cancelled, recovery or legacy fallback flow has no verification event.
         String normalized = name.toLowerCase(Locale.ROOT);
         String failed = messages.retrieveSingle(name, MessageKey.ERROR);
         String timeout = messages.retrieveSingle(name, MessageKey.LOGIN_TIMEOUT_ERROR);
         try {
+            // The administrative/proxy command already authorized this exact waiting session.
+            // It bypasses credentials, not extension admission tasks such as required packs.
+            if (preJoinDialogService.peekSession(sessionId).forceLogin()
+                && !preJoinDialogService.verifyForceLogin(sessionId, dataSource.getAuth(normalized))) {
+                connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(failed));
+                return;
+            }
+            PreJoinDialogService.Verification proof = preJoinDialogService.verification(sessionId);
+            if (proof == null) return; // A cancelled, recovery or legacy fallback flow has no verification event.
             if (!current(connection, sessionId) || !proof.matchesAccount(dataSource.getAuth(normalized))) {
                 connection.disconnect(LegacyComponentSerializer.legacySection().deserialize(failed));
                 return;

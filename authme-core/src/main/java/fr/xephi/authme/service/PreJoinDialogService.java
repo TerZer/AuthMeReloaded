@@ -125,6 +125,20 @@ public class PreJoinDialogService {
         return isSessionCurrent(sessionId);
     }
 
+    /** Binds an already authorized force-login to the same current connection and account. */
+    public boolean verifyForceLogin(long sessionId, PlayerAuth account) {
+        DialogSession session = currentSession(sessionId);
+        if (session == null || !session.forceLogin || !matchesName(session, account)) {
+            return false;
+        }
+        session.verification = new Verification(AuthenticationMethod.FORCE_LOGIN, account, null);
+        session.loginPassword = null;
+        session.recoveryEmail = null;
+        session.registration = null;
+        session.skipPostJoinDialog = true;
+        return isSessionCurrent(sessionId);
+    }
+
     /** Binds cryptographic premium evidence to this account and session, independent of the verifier cache TTL. */
     public boolean verifyPremium(long sessionId, PlayerAuth account, UUID verifiedUuid, boolean pendingEnrollment) {
         DialogSession session = currentSession(sessionId);
@@ -230,13 +244,19 @@ public class PreJoinDialogService {
         Long sessionId = sessionByName.get(normalizedName);
         DialogSession session = sessionId == null ? null : sessions.get(sessionId);
         CompletableFuture<String> future = session == null ? null : session.future;
-        if (future == null) {
+        if (future == null || future.isDone() || !isSessionCurrent(sessionId)) {
             return false;
         }
 
-        session.forceLogin = true;
-        future.complete(null);
-        return true;
+        synchronized (session) {
+            if (session.future != future || future.isDone() || !isSessionCurrent(sessionId)) {
+                return false;
+            }
+            session.forceLogin = true;
+            if (future.complete(null)) return true;
+            session.forceLogin = false;
+            return false;
+        }
     }
 
     private static final class DialogSession {
@@ -352,6 +372,9 @@ public class PreJoinDialogService {
         public boolean pendingEnrollment() { return method == AuthenticationMethod.PREMIUM_ENROLLMENT; }
         public boolean isPasswordVerification() {
             return method == AuthenticationMethod.PASSWORD || method == AuthenticationMethod.PASSWORD_TOTP;
+        }
+        public boolean isForceLoginVerification() {
+            return method == AuthenticationMethod.FORCE_LOGIN;
         }
         public boolean isPremiumVerification() {
             return method == AuthenticationMethod.PREMIUM || method == AuthenticationMethod.PREMIUM_ENROLLMENT;

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>lt.terzer.authme</groupId>
+  <artifactId>authme-api</artifactId>
+  <version>6.0.2-prejoin.3</version>
+  <packaging>jar</packaging>
+  <name>TerZer AuthMe public API</name>
+  <description>AuthMe public Bukkit API with the connection-bound PreJoinVerifiedEvent extension.</description>
+  <url>https://github.com/TerZer/AuthMeReloaded</url>
+  <licenses>
+    <license>
+      <name>GNU General Public License, version 3</name>
+      <url>https://www.gnu.org/licenses/gpl-3.0.html</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+  <scm>
+    <connection>scm:git:https://github.com/TerZer/AuthMeReloaded.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/TerZer/AuthMeReloaded.git</developerConnection>
+    <url>https://github.com/TerZer/AuthMeReloaded/tree/codex/prejoin-verification-api</url>
+    <tag>codex/prejoin-verification-api</tag>
+  </scm>
+  <properties>
+    <maven.compiler.release>8</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <repositories>
+    <repository>
+      <id>spigotmc-snapshots</id>
+      <url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url>
+      <releases><enabled>false</enabled></releases>
+      <snapshots><enabled>true</enabled></snapshots>
+    </repository>
+  </repositories>
+  <dependencies>
+    <dependency>
+      <groupId>org.spigotmc</groupId>
+      <artifactId>spigot-api</artifactId>
+      <version>1.16.5-R0.1-SNAPSHOT</version>
+      <scope>provided</scope>
+    </dependency>
+  </dependencies>
+</project>

@@ -478,7 +478,7 @@ public class AsynchronousJoin implements AsynchronousProcess {
             return () -> processPendingRegistration(player, pendingRegistration);
         }
         PreJoinDialogService.Verification verification = dialogState.verification();
-        if (verification != null && verification.isPasswordVerification()) {
+        if (verification != null && (verification.isPasswordVerification() || verification.isForceLoginVerification())) {
             return () -> asynchronousLogin.loginFromPreJoin(player, verification);
         }
         String pendingLoginPassword = dialogState.loginPassword();
